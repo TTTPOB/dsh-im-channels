@@ -46,11 +46,12 @@ async function run(root, check, model = 'mock', overrides = {}) {
       .replace('<BOT_ID>', bots[0].selfId).replace('<USER_ID>', 'a').replace('<SECOND_USER_ID>', 'b')
       .replace('<PRIVATE_CHAT_ID>', 'a').replace('<GROUP_CHAT_ID>', 'group'))
     const route = patches.flatMap(p => p.insert ?? []).find(row => row.id === 'im-chat-router').config
-    Object.assign(route, overrides)
+    Object.assign(route, { batching: { textMs: 1 } }, overrides)
     await ctx.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(path).href, patches } })
     await ctx.loader.await()
     const im = ctx.im
     const deliveries = [], replies = []
+    const deliver = im.sessions.deliver.bind(im.sessions)
     im.sessions.deliver = async (target, input) => deliveries.push({ target, input })
     im.send = async (chat, text) => replies.push({ chat, text })
     // Already-mounted fake bots supply the transport; Connector still owns durable access and sources.
@@ -65,10 +66,11 @@ async function run(root, check, model = 'mock', overrides = {}) {
     im.intake.release()
     async function send(id, chat, sender = 'a', text = '@ExampleBot hello', bot = bots[0], media = []) {
       const message = { id, chat: { id: chat, type: chat === 'group' ? 'group' : 'direct' },
-        sender: { id: sender }, time: Date.now(), mentions: { self: text === '/new' || text.startsWith('@ExampleBot'), users: [] },
+        sender: { id: sender }, time: Date.now(), mentions: { self: text.startsWith('/') || text.startsWith('@ExampleBot'), users: [] },
         content: h('message', h.text(text), ...media) }
       await im.intake.receive({ type: 'message', message, bot, event: { id } })
       await im.intake.idle()
+      if (!overrides.batching) await new Promise(resolve => setTimeout(resolve, 20))
       assert.equal(im.store.pending().length, 0)
     }
     async function open(id, source, events = [], initial = { provider: route.provider, model: route.model }) {
@@ -80,7 +82,7 @@ async function run(root, check, model = 'mock', overrides = {}) {
       await ctx.serial('agent/created', { agent, source })
       return agent
     }
-    await check({ send, deliveries, replies, connector, im, open, route })
+    await check({ ctx, deliver, send, deliveries, replies, connector, im, open, route })
   } finally {
     await ctx.fiber.dispose()
   }
@@ -137,6 +139,74 @@ test('Loader: menu selections survive replay, /new initializes a fresh route eve
     const fresh = await open(next, 'startup')
     assert.deepEqual(fresh.model.current(), { ...fallback, reasoningEffort: options.initialEffort })
   }, 'mock', { ...options, modelCommands: false })
+})
+
+test('Loader: two automatic photos enter a single native Agent followup', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-photos-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  t.mock.property(process, 'env', {
+    TELEGRAM_API_ID: '123', TELEGRAM_API_HASH: 'test', TELEGRAM_BOT_TOKEN: `${bots[0].selfId}:test`,
+  })
+  await run(root, async ({ ctx, im, deliver, send }) => {
+    const turns = []
+    im.sessions.deliver = deliver
+    ctx.agents.withInitiator = (_, fn) => fn()
+    ctx.sessions.flush = async () => true
+    im.agentHost.open = async () => ({ session: {}, followup: message => turns.push(message) })
+    im.media.admit = async refs => refs.map(ref => ({ image: { type: 'image', id: ref.id } }))
+    await send('1', 'a', 'a', 'before', bots[0], [h('img', { src: 'one' })])
+    await send('2', 'a', 'a', 'after', bots[0], [h('img', { src: 'two' })])
+    await t.waitFor(() => assert.equal(turns.length, 1))
+    assert.deepEqual(turns[0].content.map(block => block.type), ['text', 'image', 'image'])
+    assert.match(turns[0].content[0].text, /before.*after/s)
+  }, 'mock', { batching: { singleMediaMs: 150, multiMediaMs: 160 } })
+})
+
+test('Loader: recover collected group photos and automatic DMs without replaying commands', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-batch-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  t.mock.property(process, 'env', {
+    TELEGRAM_API_ID: '123', TELEGRAM_API_HASH: 'test', TELEGRAM_BOT_TOKEN: `${bots[0].selfId}:test`,
+  })
+  const options = { batching: { textMs: 100, slowGapMs: 2000 } }
+  const photo = src => [h('img', { src })]
+  await run(root, async ({ send, deliveries }) => {
+    await send('c', 'group', 'a', '/collect')
+    await send('p', 'group', 'a', '', bots[0], photo('one'))
+    await send('foreign', 'group', 'b', 'unrelated')
+    await send('q', 'group', 'a', 'caption', bots[0], photo('two'))
+    await send('repeat', 'group', 'a', '/collect')
+    await send('x', 'a', 'a', 'first', bots[1])
+    await send('y', 'a', 'a', 'second', bots[1])
+    assert.deepEqual(deliveries, [])
+  }, 'mock', options)
+  await run(root, async ({ send, deliveries, im }) => {
+    await send('done', 'group', 'a', '/done compare')
+    await t.waitFor(() => assert.equal(deliveries.length, 2))
+    const group = deliveries.find(d => d.input.content[0].chat.bot === tg)
+    assert.equal(group.input.mode, 'followup')
+    assert.equal(group.input.media, true)
+    assert.deepEqual(group.input.content.map(m => m.text), ['[image]', 'caption\n[image]', 'compare'])
+    assert.deepEqual(group.input.content.slice(0, 2).map(m => m.content.children.at(-1).attrs.src), ['one', 'two'])
+    assert.deepEqual(deliveries.find(d => d !== group).input.content.map(m => m.text), ['first', 'second'])
+    await send('start', 'a', 'a', '/collect', bots[1])
+    await send('menu', 'a', 'a', '/model', bots[1])
+    await send('choice', 'a', 'a', '0', bots[1])
+    await send('kept', 'a', 'a', 'keep', bots[1])
+    await send('finish', 'a', 'a', '/done', bots[1])
+    await t.waitFor(() => assert.equal(deliveries.length, 3))
+    assert.deepEqual(deliveries.at(-1).input.content.map(m => m.text), ['keep'])
+    await send('another', 'group', 'a', '/collect')
+    await send('drop', 'group', 'a', 'drop')
+    await send('cancel', 'group', 'a', '/cancel')
+    await send('late', 'group', 'a', '/done')
+    assert.ok(im.history.get(`${tg}|drop`))
+    await send('old', 'a', 'a', 'old')
+    await send('reset', 'a', 'a', '/new')
+    await send('new', 'a', 'a', 'new')
+    await t.waitFor(() => assert.equal(deliveries.length, 4))
+    assert.deepEqual(deliveries.at(-1).input.content.map(m => m.text), ['new'])
+  }, 'mock', options)
 })
 
 test('Loader: chat isolation, command scope and durable restart', async t => {

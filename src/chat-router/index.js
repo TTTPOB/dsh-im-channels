@@ -7,9 +7,13 @@ import * as catalog from './catalog.js'
 import { createMenus } from './menu.js'
 import { installCallbacks, sendMenu } from '../telegram/menu.js'
 
+import { createBatches } from './batches.js'
+import { timingSchema } from './timing.js'
+
 export const name = 'chat-router'
 export const inject = [...commands.inject, 'llm', 'sessionProjections']
 export const Config = z.object({
+  batching: timingSchema,
   initialEffort: z.string(),
   modelCommands: z.boolean().default(true),
   menuTimeoutMs: z.natural().min(1).default(300000),
@@ -41,6 +45,7 @@ export async function apply(ctx, config) {
     })
   }
 
+  const batches = await createBatches(ctx, config.batching)
   const menus = config.modelCommands ? createMenus(ctx, catalog, sendMenu, config.menuTimeoutMs) : undefined
   if (menus) installCallbacks(ctx, menus.onClick)
 
@@ -59,7 +64,7 @@ export async function apply(ctx, config) {
         (source.chats?.length && !source.chats.includes(chat.ref.id))) return { kind: 'ignored' }
 
     // Intake has already persisted the message and media references for im_history.
-    if (!message.addressed) return { kind: 'ignored' }
+    if (!message.addressed && (message.command || !batches.collecting(message))) return { kind: 'ignored' }
     const outcome = await next()
     if (outcome.kind === 'handled') return outcome
 
@@ -75,16 +80,9 @@ export async function apply(ctx, config) {
       bindings: [{ chat: chat.key, home: true, writable: source.writable }],
     })
     if (menus && await menus.handle(event, ensure)) return { kind: 'handled', by: name }
+    if (message.command && !['collect', 'cancel', 'done'].includes(message.command.name)) return { kind: 'ignored' }
     const record = await ensure()
-    await event.deliver(record.sessionId, {
-      mode: 'followup', media: true,
-      header: [
-        source.writable
-          ? 'Use im_reply on this message. For files, use im_send_file with this message as quote.'
-          : 'This chat is read-only.',
-        'Image labels identify the attached images in order. Inspect the images directly; use im_read_image only for a missing image or an older message.',
-      ].join('\n'),
-    })
+    await batches.accept(event, record)
     return { kind: 'handled', by: name, sessions: [record.sessionId] }
   }, { prepend: true })
 }

@@ -11,12 +11,18 @@ importers:
       '@deepseek-ai/cordis-plugin-im-adapter-telegram':
         specifier: 4.0.1
         version: 4.0.1(@deepseek-ai/cordis-plugin-http@1.6.1(@deepseek-ai/cordis@4.2.0))(@deepseek-ai/cordis-plugin-im-core@5.0.1(@deepseek-ai/cordis@4.2.0))(@deepseek-ai/satori-element@4.0.1)
+      '@deepseek-ai/dsh-storage-domain':
+        specifier: 0.3.0-rc.1
+        version: 0.3.0-rc.1(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-storage@0.3.0-rc.1(@deepseek-ai/cordis@4.2.0))
       '@deepseek-ai/schemastery':
         specifier: 3.20.0
         version: 3.20.0
       '@wechatbot/wechatbot':
         specifier: 2.4.0
         version: 2.4.0
+      zod:
+        specifier: ^4.6.6
+        version: 4.6.6
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: 4.2.0
@@ -60,9 +66,6 @@ importers:
       '@deepseek-ai/dsh-storage':
         specifier: 0.3.0-rc.1
         version: 0.3.0-rc.1(@deepseek-ai/cordis@4.2.0)
-      '@deepseek-ai/dsh-storage-domain':
-        specifier: 0.3.0-rc.1
-        version: 0.3.0-rc.1(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-storage@0.3.0-rc.1(@deepseek-ai/cordis@4.2.0))
       '@deepseek-ai/dsh-storage-json':
         specifier: 0.3.0-rc.1
         version: 0.3.0-rc.1(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-storage@0.3.0-rc.1(@deepseek-ai/cordis@4.2.0))

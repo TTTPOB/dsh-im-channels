@@ -20,8 +20,10 @@
   },
   "dependencies": {
     "@deepseek-ai/cordis-plugin-im-adapter-telegram": "4.0.1",
+    "@deepseek-ai/dsh-storage-domain": "0.3.0-rc.1",
     "@deepseek-ai/schemastery": "3.20.0",
-    "@wechatbot/wechatbot": "2.4.0"
+    "@wechatbot/wechatbot": "2.4.0",
+    "zod": "^4.6.6"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.2.0",
@@ -45,7 +47,6 @@
     "@deepseek-ai/dsh-im-session-commands": "0.3.0-rc.1",
     "@deepseek-ai/dsh-im-telegram-store": "0.3.0-rc.1",
     "@deepseek-ai/dsh-storage": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-storage-domain": "0.3.0-rc.1",
     "@deepseek-ai/dsh-storage-json": "0.3.0-rc.1",
     "@deepseek-ai/satori-element": "4.0.1"
   }
