@@ -52,15 +52,15 @@ async function run(root, check, model = 'mock') {
       }
     }
     im.intake.release()
-    async function send(id, chat, sender = 'a', text = 'hello', bot = bots[0]) {
+    async function send(id, chat, sender = 'a', text = '@ExampleBot hello', bot = bots[0], media = []) {
       const message = { id, chat: { id: chat, type: chat === 'group' ? 'group' : 'direct' },
-        sender: { id: sender }, time: Date.now(), mentions: { self: text === '/new', users: [] },
-        content: h('message', h.text(text)) }
+        sender: { id: sender }, time: Date.now(), mentions: { self: text === '/new' || text.startsWith('@ExampleBot'), users: [] },
+        content: h('message', h.text(text), ...media) }
       await im.intake.receive({ type: 'message', message, bot, event: { id } })
       await im.intake.idle()
       assert.equal(im.store.pending().length, 0)
     }
-    await check({ send, deliveries, replies, connector })
+    await check({ send, deliveries, replies, connector, im })
   } finally {
     await ctx.fiber.dispose()
   }
@@ -73,7 +73,17 @@ test('Loader: chat isolation, command scope and durable restart', async t => {
     TELEGRAM_API_ID: '123', TELEGRAM_API_HASH: 'test', TELEGRAM_BOT_TOKEN: `${bots[0].selfId}:test`,
   })
   let dm, group, fresh
-  await run(root, async ({ send, deliveries, replies, connector }) => {
+  await run(root, async ({ send, deliveries, replies, connector, im }) => {
+    await send('quiet', 'group', 'a', 'hello')
+    const images = ['a', 'b'].map(src => h('img', { src }))
+    await send('photo', 'group', 'a', '', bots[0], images.slice(0, 1))
+    await send('album', 'group', 'b', '', bots[0], images)
+    await send('file', 'group', 'a', '', bots[0], [h('file', { name: 'part.step', src: 'c' })])
+    assert.equal(im.sessions.list().length, 0)
+    assert.equal(deliveries.length, 0)
+    const history = im.history.after(`${tg}|group`, 0, 10)
+    assert.deepEqual(history.map(m => m.content.children.filter(el => el.type !== 'text').map(el => el.attrs.src)),
+      [[], ['a'], ['a', 'b'], ['c']])
     await send('1', 'a')
     await send('2', 'group')
     await send('3', 'group', 'b')

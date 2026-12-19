@@ -34,8 +34,10 @@ export async function apply(ctx, config) {
     if (sender.self || !source.users.includes(sender.id) ||
         (source.chats?.length && !source.chats.includes(chat.ref.id))) return { kind: 'ignored' }
 
+    // Intake has already persisted the message and media references for im_history.
+    if (!message.addressed) return { kind: 'ignored' }
     const outcome = await next()
-    if (outcome.kind === 'handled' || (!message.addressed && message.command)) return outcome
+    if (outcome.kind === 'handled') return outcome
 
     const key = `conversation:${chat.key}`
     const prior = sessions.deliveredTo(key, message.key)
@@ -50,9 +52,12 @@ export async function apply(ctx, config) {
     })
     await event.deliver(record.sessionId, {
       mode: 'followup', media: true,
-      header: source.writable
-        ? 'Use im_reply on this message. For files, use im_send_file with this message as quote.'
-        : 'This chat is read-only.',
+      header: [
+        source.writable
+          ? 'Use im_reply on this message. For files, use im_send_file with this message as quote.'
+          : 'This chat is read-only.',
+        'Image labels identify the attached images in order. Inspect the images directly; use im_read_image only for a missing image or an older message.',
+      ].join('\n'),
     })
     return { kind: 'handled', by: name, sessions: [record.sessionId] }
   }, { prepend: true })
