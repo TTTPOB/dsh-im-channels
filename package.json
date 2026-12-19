@@ -1,0 +1,51 @@
+{
+  "name": "dsh-im-channels",
+  "version": "0.1.0",
+  "type": "module",
+  "packageManager": "pnpm@11.28.5",
+  "engines": {
+    "node": ">=24.22.3"
+  },
+  "files": [
+    "src",
+    "examples"
+  ],
+  "exports": {
+    "./chat-router": "./src/chat-router/index.js",
+    "./telegram": "./src/telegram/index.js",
+    "./weixin": "./src/weixin/index.js"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis-plugin-im-adapter-telegram": "4.0.1",
+    "@deepseek-ai/schemastery": "3.20.0",
+    "@wechatbot/wechatbot": "2.4.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/cordis-plugin-http": "~1.6.1",
+    "@deepseek-ai/cordis-plugin-im-core": "~5.0.1",
+    "@deepseek-ai/satori-element": "~4.0.1",
+    "@deepseek-ai/dsh-im-session-commands": "0.3.0-rc.1"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/cordis-plugin-group": "1.2.0",
+    "@deepseek-ai/cordis-plugin-http": "1.6.1",
+    "@deepseek-ai/cordis-plugin-im-core": "5.0.1",
+    "@deepseek-ai/cordis-plugin-include": "1.2.0",
+    "@deepseek-ai/cordis-plugin-loader": "1.2.0",
+    "@deepseek-ai/dsh-authorization": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-credentials": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-im": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-im-connector": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-im-session-commands": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-im-telegram-store": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-storage": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-storage-domain": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-storage-json": "0.3.0-rc.1",
+    "@deepseek-ai/satori-element": "4.0.1"
+  }
+}

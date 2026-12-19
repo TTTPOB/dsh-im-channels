@@ -1,0 +1,25 @@
+- id: im-session-commands
+  disabled: true
+- insert:
+    - id: im-chat-router
+      name: dsh-im-channels/chat-router
+      config:
+        agentPreset: '<AGENT_PRESET>'
+        provider: '<PROVIDER>'
+        model: '<MODEL>'
+        cwd: /srv/im/workspace
+    - id: im-telegram-store
+      name: '@deepseek-ai/dsh-im-telegram-store'
+    - id: im-connector-telegram
+      name: dsh-im-channels/telegram
+      config:
+        bot:
+          appId: '<BOT_ID>'
+          users: ['<USER_ID>', '<SECOND_USER_ID>']
+          chats: ['<PRIVATE_CHAT_ID>', '<GROUP_CHAT_ID>']
+      isolate: { http: im }
+    - id: im-connector-weixin
+      name: dsh-im-channels/weixin
+      isolate: { http: im }
+      config:
+        storageDir: /srv/im/weixin

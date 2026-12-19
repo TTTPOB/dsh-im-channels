@@ -1,0 +1,43 @@
+# DSH IM Channels
+
+让一个 Telegram Bot 同时服务私聊和群聊，或用两个微信 iLink 账号分别接收私聊。每个「平台、机器人、聊天」组合都有一个当前 DSH 会话。群成员共享群会话，消息保留发送者。`/new` 只更换所在聊天的会话，`/stop` 中断当前任务。旧会话日志按 Host 的保留策略保存。
+
+## 接入已有 DSH Web profile
+
+适用版本：Node 24.22.3、DSH IM 系列 0.3.0-rc.1。三个入口共用一个 ESM 包，平台可以单独启用。
+
+1. 启用官方 `@deepseek-ai/dsh-im-bundle`，使用它提供的 HTTP、Satori、IM、Connector 和「机器人」页面。确认 profile 能解析 `@deepseek-ai/dsh-im-telegram-store@0.3.0-rc.1`（仅 Telegram 需要）、`@deepseek-ai/dsh-im-session-commands@0.3.0-rc.1` 以及 [插件声明的 peer](package.json)。在 profile 的依赖中加入 `dsh-im-channels` 的版本化 tgz。
+2. 将 [配置示例](examples/cordis.patch.yml) 放在官方 IM 补丁后。填入 Host 已注册的 `agentPreset`、`provider`、`model` 及工作目录 `cwd`。微信的 `storageDir` 指向服务账号可写的私有持久目录。只用 Telegram 时删去微信行；只用微信时删去 Telegram 和 Store 两行。
+3. 确认 `im-session-commands` 原行已禁用。`chat-router` 在同一插件内挂载官方命令，先检查聊天和发送者，再处理命令。Telegram 和微信的机器人表单中将 **Agent、模型、提供方和工作目录全部留空**，即省略 `access.dispatch`。这些值统一由路由提供；变更路由的会话配置会在下条普通消息到来时开启新会话。
+4. 选择允许 `im_reply` 的 Agent 预设。图片和文件按需开放 `im_read_image`、`im_read_file`、`im_send_file`。可用路由的 `restrict.allow` / `restrict.deny` 收窄工具集。会话隔离只分开聊天历史；所有聊天共享配置的文件工作目录和该预设授予的能力。
+
+## Telegram
+
+1. 给 Host 进程提供 [Telegram 应用](https://my.telegram.org) 的 `TELEGRAM_API_ID` 和 `TELEGRAM_API_HASH`。它们供官方 MTProto 适配器登录。
+2. 把示例 `bot.appId` 换为 Bot 数字 ID，`users` 填两位发送者的数字 ID，`chats` 填私聊 ID 和群 ID（保留负号）。ID 均为字符串。发送者和聊天必须同时匹配。机器人页面只能保留已有的自定义名单，改名单时编辑插件配置并重新加载。
+3. 首次加载时通过进程环境提供 `TELEGRAM_BOT_TOKEN`（完整 BotFather token）。插件调用 Connector 创建机器人，密钥由官方凭据服务保存。确认创建成功后可从后续启动环境移除该变量。再次加载同一 ID 时只更新准入名单及写入权限，保留启停状态和密钥。要永久移除机器人，先移除 `bot` 配置，再从页面删除。
+4. 群中普通消息无需 @。若只有命令能到达，检查 BotFather 的群隐私模式和机器人群权限。可以在 BotFather `/setcommands` 添加 `new - 新建会话`、`stop - 停止任务`，群菜单发出的 `/new@机器人用户名` 会定向处理。
+
+## 微信 iLink
+
+1. 在「添加机器人 → weixin → 扫码创建」中勾选「仅扫码者可以与它对话」，用第一个微信扫码确认。另建一个机器人，用第二个微信扫码。每个账号只接收私聊，分别保存游标和回复上下文。
+2. 若平台要求额外配对码，当前官方 Web 对话框会中止。此时需通过支持 `interaction.prompt` 的 `ctx.imConnector.provision` 调用完成配对（`platform: 'weixin'`、`admitOwner: true`、`access: { users: [], chats: [], writable: true }`）。
+3. 文字用 `im_reply` 回复具体消息；文件用 `im_send_file` 并指定 `quote`。微信需要原消息的上下文。语音出站按文件发送。登录过期后该账号离线，需要重新扫码；删除机器人再添加会分配新的本地状态目录。
+
+微信的 `storageDir` 含游标、回复令牌和媒体引用。逐消息记录会随使用增长，按账号管理磁盘和备份。移除机器人后，先确认不再需要引用旧附件，再清理对应状态。
+
+## 联调与停用
+
+- 在「机器人」页面检查各账号在线状态。`failed` 先查准入名单、机器人 ID 和应用凭据；`conflict` 表示同一身份已有适配器。平台注册成功只说明可添加账号。
+- 依次从 Telegram 私聊、群聊、两路微信发送不同短句。确认各自收到回信；群里换发送者后仍能续聊。群发 `/new@机器人用户名`，核对只有群会话 ID 改变。再测试带说明的相册、文档和微信多附件。
+- 用 `ctx.im.sessions.list({ owner: 'chat-router' })` 核对每条记录只有一个 `home` 绑定。重启后向同一聊天再发消息，应续用原 ID。停用时先在「机器人」页关闭目标账号，保留记录便于恢复。
+
+## 开发验证
+
+```sh
+pnpm install --frozen-lockfile
+pnpm test
+pnpm pack
+```
+
+离线测试用真实 Loader、Connector、IM、命令插件及 JSON 磁盘存储重建上下文，在投递给 Agent 前记录会话 ID。平台测试使用官方 Telegram 解码器和微信 SDK，模拟网络、扫码及文件传输。真实账号、模型回信和 Web 操作需按上面的联调步骤验证。
