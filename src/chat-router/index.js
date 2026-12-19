@@ -1,5 +1,7 @@
 import { isAbsolute } from 'node:path'
-import { isDeepStrictEqual } from 'node:util'
+import { createAsyncQueue } from './async.js'
+import { createAttachmentDelivery } from './attachments.js'
+import { compositionFor, ensureRoute, installNotifications, routesOf, routeSchema } from './routes.js'
 import z from '@deepseek-ai/schemastery'
 import * as commands from '@deepseek-ai/dsh-im-session-commands'
 import { accessError } from '../access.js'
@@ -16,6 +18,8 @@ import { installWorkspace } from './workspace.js'
 export const name = 'chat-router'
 export const inject = [...commands.inject, 'satori', 'llm', 'sessionProjections']
 export const Config = z.object({
+  routes: z.array(routeSchema).default([]),
+  captureConcurrency: z.natural().min(1).max(16).default(3),
   commandLanguages: z.array(z.string()).default(['zh', 'en']),
   attachmentMode: z.union([z.const('workspace'), z.const('inline')]).default('workspace'),
   attachmentConcurrency: z.natural().min(1).max(16).default(3),
@@ -31,16 +35,17 @@ export const Config = z.object({
 })
 
 export async function apply(ctx, config) {
-  const { agentPreset, cwd, provider, model, restrict } = config
+  const { cwd, provider, model } = config
   if (!isAbsolute(cwd)) throw new Error('chat-router requires an absolute cwd.')
-  const composition = { agentPreset, cwd, provider, model, ...(restrict && { restrict }) }
+  const routes = routesOf(config)
   const { sessions } = ctx.im
 
   if (config.initialEffort !== undefined) {
     ctx.on('agent/created', async ({ agent, source }) => {
       if (source !== 'startup') return
       const record = sessions.get(agent.session.id)
-      if (record?.owner !== name || record.composition.agentPreset !== agentPreset ||
+      const home = record?.bindings.find(b => b.home)?.chat
+      if (record?.owner !== name || record.composition.agentPreset !== compositionFor(config, routes.get(home)).agentPreset ||
           record.composition.provider !== provider || record.composition.model !== model) return
       const { modelSelection } = ctx.sessionProjections.getProjections(agent.session, ['modelSelection']).values
       if (modelSelection?.next !== null) return
@@ -53,7 +58,17 @@ export async function apply(ctx, config) {
 
   installWorkspace(ctx, name)
   installCommands(ctx, config)
-  const batches = await createBatches(ctx, config.batching, config)
+  installNotifications(ctx, routes)
+  ctx.on('im/before-send', async (draft, next) => {
+    if (routes.get(draft.chat)?.writable !== false) return next()
+    draft.drop = 'This IM route is read-only.'
+  }, { prepend: true })
+  const controller = new AbortController()
+  const attachments = createAttachmentDelivery(ctx.im, config, controller.signal)
+  const enqueue = [...routes.values()].some(r => r.mode === 'async')
+    ? await createAsyncQueue(ctx, config, routes, attachments) : undefined
+  const batches = await createBatches(ctx, config.batching, config, attachments, routes, enqueue)
+  ctx.effect(() => () => controller.abort())
   const menus = config.modelCommands ? createMenus(ctx, catalog, sendMenu, config.menuTimeoutMs) : undefined
   if (menus) installCallbacks(ctx, menus.onClick)
 
@@ -63,6 +78,7 @@ export async function apply(ctx, config) {
     const { message, source } = event
     const { chat, sender } = message
     const platform = chat.bot.split(':', 1)[0]
+    const route = routes.get(chat.key)
     const inbox = source.id.startsWith('telegram-inbox:')
     if (!inbox && (!['telegram', 'weixin'].includes(platform) || !source.id.startsWith('im-connector:'))) return next()
     if (sender.self || (inbox && !matchesInbox(source, chat))) return { kind: 'ignored' }
@@ -75,22 +91,22 @@ export async function apply(ctx, config) {
         return { kind: 'ignored' }
       }
       if (!message.addressed && (message.command || !batches.collecting(message))) return { kind: 'ignored' }
-      const outcome = await withHelp(event, next, config.modelCommands)
-      if (outcome.kind === 'handled') return outcome
+      if (route?.mode !== 'async') {
+        if (route?.writable === false && message.command) return { kind: 'ignored' }
+        const outcome = await withHelp(event, next, config.modelCommands)
+        if (outcome.kind === 'handled') return outcome
+      }
     }
 
     const key = inbox ? inboxId(chat.key) : `conversation:${chat.key}`
     const prior = sessions.deliveredTo(key, message.key)
     if (prior !== undefined) return { kind: 'handled', by: name, sessions: [prior] }
-    const current = sessions.get(key)
-    if (current && !isDeepStrictEqual(current.composition, composition)) {
-      await sessions.reset(key, 'chat-router:composition', { expectedGeneration: current.generation })
+    if (route?.mode === 'async') {
+      await enqueue(message)
+      return { kind: 'handled', by: name }
     }
-    const ensure = () => sessions.ensure({
-      key, owner: name, composition,
-      bindings: [{ chat: chat.key, home: true, writable: source.writable }],
-    })
-    if (!inbox && menus && await menus.handle(event, ensure)) return { kind: 'handled', by: name }
+    const ensure = () => ensureRoute(ctx.im, key, compositionFor(config, route), chat.key, source.writable && route?.writable !== false)
+    if (!inbox && route?.writable !== false && menus && await menus.handle(event, ensure)) return { kind: 'handled', by: name }
     if (!inbox && message.command && !['collect', 'cancel', 'done'].includes(message.command.name)) return { kind: 'ignored' }
     const record = await ensure()
     await batches.accept(event, record)

@@ -261,7 +261,7 @@ test('Loader: channel posts use an isolated read-only session, never menus, comm
     assert.equal(record.parent, undefined)
     assert.deepEqual(deliveries.map(d => d.input.content.map(m => m.text.split('\n')[0])),
       [['saved article'], ['/new'], ['/model'], ['/collect'], ['another article']])
-    assert.ok(deliveries.every(d => d.target === sessionId && !d.input.media && d.input.header.startsWith('Collection inbox:')))
+    assert.ok(deliveries.every(d => d.target === sessionId && !d.input.media && d.input.header.startsWith('IM delivery: immediate')))
     assert.equal(paths.length, 1)
     assert.ok(deliveries[0].input.header.includes(paths[0]))
     assert.equal(im.history.latest(`${tg}|-1001234567891`), undefined)
@@ -281,6 +281,31 @@ test('Loader: channel posts use an isolated read-only session, never menus, comm
     assert.equal(deliveries[0].target, sessionId)
     assert.equal(deliveries[0].input.content[0].text, 'fresh')
   }, 'mock', options, channel)
+})
+
+test('Loader: async channel survives disk restart and preset change alongside immediate DMs', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-async-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  t.mock.property(process, 'env', {
+    TELEGRAM_API_ID: '123', TELEGRAM_API_HASH: 'test', TELEGRAM_BOT_TOKEN: `${bots[0].selfId}:test`,
+  })
+  const chat = '-1001234567890'
+  const route = { bot: tg, chat, mode: 'async', debounceMs: 500, agentPreset: 'first' }
+  await run(root, async ({ send, deliveries }) => {
+    await send('post', chat, '', '/new')
+    await send('dm', 'a', 'a', 'now')
+    await t.waitFor(() => assert.equal(deliveries.length, 1))
+    assert.equal(deliveries[0].input.content[0].text, 'now')
+  }, 'mock', { routes: [route] }, chat)
+  await run(root, async ({ im, deliveries, replies }) => {
+    await t.waitFor(() => assert.equal(deliveries.length, 1))
+    const { target, input } = deliveries[0]
+    assert.equal(im.sessions.get(target).composition.agentPreset, 'second')
+    assert.deepEqual(im.sessions.get(target).bindings, [{ chat: `${tg}|${chat}`, home: true, writable: false }])
+    assert.match(input.content[0].text, /^IM delivery: async/)
+    assert.equal(JSON.parse(input.content[0].text.split('\n').at(-1)).text, '/new')
+    assert.deepEqual(replies, [])
+  }, 'mock', { routes: [{ ...route, agentPreset: 'second' }] }, chat)
 })
 
 test('Loader: nine Weixin images stage in order without model image blocks; silent groups stay in history', async t => {

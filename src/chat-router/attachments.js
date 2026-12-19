@@ -21,8 +21,8 @@ function allowed(record, message) {
 // One limiter per router, shared across all concurrent chats and senders.
 export function createAttachmentDelivery(im, { attachmentMode, attachmentConcurrency }, signal) {
   const limit = pLimit(attachmentConcurrency)
-  return async (record, content, active) => {
-    if (attachmentMode === 'inline') return { media: true }
+  return async (record, content, active, forceWorkspace = false) => {
+    if (!forceWorkspace && attachmentMode === 'inline') return { media: true }
     const refs = []
     for (const message of content) {
       const count = countMedia(message.content)
@@ -55,12 +55,13 @@ export function createAttachmentDelivery(im, { attachmentMode, attachmentConcurr
         const target = await fs.resolve(relative, { cwd, signal })
         if (!canStage()) return
         await fs.writeBytes(target, item.data, undefined, signal, policy?.resolve({ session: agent.session }))
-        return `#${id} ${JSON.stringify(fs.processPath(target))}`
+        return { id, path: fs.processPath(target) }
       } catch {
         // A failed item retains its original IM label for a later on-demand read.
         return undefined
       }
     })))
-    return { media: false, notes: [...notes, ...paths.filter(Boolean)] }
+    const files = paths.filter(Boolean)
+    return { media: false, files, notes: [...notes, ...files.map(file => `#${file.id} ${JSON.stringify(file.path)}`)] }
   }
 }

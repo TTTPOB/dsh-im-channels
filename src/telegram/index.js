@@ -2,6 +2,7 @@ import TelegramBot, { accountId } from '@deepseek-ai/cordis-plugin-im-adapter-te
 import z from '@deepseek-ai/schemastery'
 import { enableLocalUploads } from '../local-files.js'
 import { assertAccess } from '../access.js'
+import { captureIngest } from './forward.js'
 import { inboxId, installInbox } from './inbox.js'
 
 export const name = 'im-connector-telegram'
@@ -31,6 +32,12 @@ function nativeId(chat, id) {
 }
 
 class ConnectorTelegramBot extends TelegramBot {
+  createClient() {
+    const client = super.createClient()
+    this.takeIngest = captureIngest(client, this.ctx.logger, this.config.receiveOutgoing)
+    return client
+  }
+
   async getMessage(chat, id) {
     return scopeMessage(await super.getMessage(chat, nativeId(chat, id)))
   }
@@ -52,6 +59,8 @@ class ConnectorTelegramBot extends TelegramBot {
   async receive(session) {
     if (session.type !== 'message') return super.receive(session)
     const message = scopeMessage(session.message)
+    const ingest = this.takeIngest?.(message.id)
+    if (ingest) message.referrer.ingest = ingest
     if (this.ctx?.get('im')?.sources.get(inboxId(`${this.id}|${message.chat.id}`))) return super.receive(session)
     const blocks = message.content.children
     // Telegram wraps text in a paragraph; IM intake parses only top-level text.

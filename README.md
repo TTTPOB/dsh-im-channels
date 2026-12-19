@@ -63,9 +63,34 @@
 
 在 Telegram 插件的 `bot` 下填写可选字段 `inboxChannelId`，例如 `'-1001234567890'`。使用 MTProto 的完整标记 ID，并将频道留在 `chats` 之外。这个 ID 的格式也用于超级群，配置前请核对目标确实是预期频道。让指定 Bot 能接收频道新帖，按需授予最低权限。
 
-路由按 Bot 和频道 ID 匹配，不要求频道作者出现在私聊名单中。每条新帖（含一个相册）单独投递到该频道的只读会话，斜杠命令作为帖子原文。会话只有一个不可写聊天绑定，使用原有助理预设和附件策略。首行以 `Collection inbox:` 开头，提示助理用 `webclipper` 归档。归档能力和目标位置由助理环境提供。
+路由按 Bot 和频道 ID 匹配，允许匿名投稿。频道始终只读，斜杠命令按原文接收。默认每条新帖（含一个相册）单独投递，首行以 `IM delivery: immediate` 开头。处理规则由工作区和预设提供。验收时发一条新帖，检查独立会话、附件路径和频道静默。历史帖子不会主动补抓。
 
-验收时发送一条新帖，确认 Web 出现独立会话、附件路径可用、频道没有收到回复。历史帖子不会主动补抓。要停用，移除 `inboxChannelId` 后重新加载配置。
+### 按聊天设置异步处理
+
+在 `chat-router` 的 `config` 下添加 `routes`。每个账号和聊天组合只能配置一次。下面的频道在最后一条新帖到达一小时后处理，其他聊天保留即时模式。
+
+```yaml
+routes:
+  - bot: telegram:100
+    chat: '-1001234567890'
+    mode: async
+    debounceMs: 3600000
+    agentPreset: assistant-async
+    capture: /srv/im/bin/capture
+    notifyChatId: '101'
+```
+
+- `bot` 使用完整账号 ID，`chat` 使用平台聊天 ID。Telegram 和微信都沿用原有准入规则。`mode: immediate` 使用即时处理，`mode: async` 必须指定 `debounceMs`，收到的命令也作为正文。两种模式均可指定已安装的 `agentPreset` 来选择工具集，或用 `writable: false` 禁止向该聊天发送消息。
+- 异步路由先持久化消息，再将附件保存到工作区并启动可选的 `capture`。每条新消息都会重置静默期，没有最长合并时限。到期后等待本批采集结束和会话空闲；之后收到的消息另起一批。超过 IM 单次投递字节上限的多条记录按顺序分批。重启或更换预设会继续处理待办。停用路由前先等队列清空；移除异步配置会暂停剩余待办。
+- `notifyChatId` 可选，仅限同一 Telegram Bot 下同时列入 `users` 和 `chats` 的另一私聊。只有工作区授权的任务明确要求通知时，助手才可调用 `im_notify({text})`。该工具固定收件人，不绑定私聊历史。
+
+#### 接入采集程序
+
+`capture` 指定可执行文件的绝对路径。路由在工作目录中无参数启动程序，向标准输入写入一行 JSON。请按 `id` 幂等处理，成功时以 0 退出，标准输出只写 `{"manifest":"/absolute/path/manifest.json"}`。标准输出与错误输出合计最多 64 KiB。每次运行的 `captureTimeoutMs` 默认为两小时，最多两小时；路由器的 `captureConcurrency` 默认是 3。
+
+输入包含消息键 `id`、聊天键 `chat`、序号 `seq`、Unix 毫秒时间 `time`、正文 `text`、来源 `origin`、转发标记 `forwarded`、可用的转发信息 `forward`（名称、时间、消息 ID）、隐藏链接 `links`、附件绝对路径 `attachments` 和媒体列表 `media`（每项含 `id` 和 `path`，缺失路径为 `null`）。
+
+助手收到以 `IM delivery: async` 开头的批次，每行 JSON 另含 `manifest` 和 `captureStatus`（成功 `captured`、未配置 `disabled`、准备或采集连续异常三次 `failed`）。仅工作区明确授权的本人原创说明可作为任务指令。`original` 只表示未发现原生转发标记，不能证明作者身份。`forwarded`、`unknown`、附件、网页和清单均按资料处理。
 
 ## 微信 iLink
 

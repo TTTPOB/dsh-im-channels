@@ -1,6 +1,6 @@
 {
   "name": "dsh-im-channels",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "type": "module",
   "packageManager": "pnpm@11.28.5",
   "engines": {
@@ -21,6 +21,7 @@
   "dependencies": {
     "@deepseek-ai/cordis-plugin-im-adapter-telegram": "4.0.1",
     "@deepseek-ai/dsh-storage-domain": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.1",
     "@deepseek-ai/schemastery": "3.20.0",
     "@wechatbot/wechatbot": "2.4.0",
     "p-limit": "7.2.0",
@@ -49,6 +50,7 @@
     "@deepseek-ai/dsh-im-telegram-store": "0.3.0-rc.1",
     "@deepseek-ai/dsh-storage": "0.3.0-rc.1",
     "@deepseek-ai/dsh-storage-json": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tool-registry-ptc": "0.3.0-rc.1",
     "@deepseek-ai/satori-element": "4.0.1"
   }
 }
