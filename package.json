@@ -1,6 +1,6 @@
 {
   "name": "dsh-im-channels",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "type": "module",
   "packageManager": "pnpm@11.28.5",
   "engines": {
@@ -27,8 +27,8 @@
     "@deepseek-ai/cordis": "~4.2.0",
     "@deepseek-ai/cordis-plugin-http": "~1.6.1",
     "@deepseek-ai/cordis-plugin-im-core": "~5.0.1",
-    "@deepseek-ai/satori-element": "~4.0.1",
-    "@deepseek-ai/dsh-im-session-commands": "0.3.0-rc.1"
+    "@deepseek-ai/dsh-im-session-commands": "0.3.0-rc.1",
+    "@deepseek-ai/satori-element": "~4.0.1"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.2.0",
@@ -37,6 +37,7 @@
     "@deepseek-ai/cordis-plugin-im-core": "5.0.1",
     "@deepseek-ai/cordis-plugin-include": "1.2.0",
     "@deepseek-ai/cordis-plugin-loader": "1.2.0",
+    "@deepseek-ai/dsh-agent": "0.3.0-rc.1",
     "@deepseek-ai/dsh-authorization": "0.3.0-rc.1",
     "@deepseek-ai/dsh-credentials": "0.3.0-rc.1",
     "@deepseek-ai/dsh-im": "0.3.0-rc.1",

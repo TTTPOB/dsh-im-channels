@@ -3,10 +3,16 @@ import { isDeepStrictEqual } from 'node:util'
 import z from '@deepseek-ai/schemastery'
 import * as commands from '@deepseek-ai/dsh-im-session-commands'
 import { accessError } from '../access.js'
+import * as catalog from './catalog.js'
+import { createMenus } from './menu.js'
+import { installCallbacks, sendMenu } from '../telegram/menu.js'
 
 export const name = 'chat-router'
-export const inject = commands.inject
+export const inject = [...commands.inject, 'llm', 'sessionProjections']
 export const Config = z.object({
+  initialEffort: z.string(),
+  modelCommands: z.boolean().default(true),
+  menuTimeoutMs: z.natural().min(1).default(300000),
   agentPreset: z.string().required(),
   cwd: z.string().required(),
   provider: z.string().required(),
@@ -19,6 +25,24 @@ export async function apply(ctx, config) {
   if (!isAbsolute(cwd)) throw new Error('chat-router requires an absolute cwd.')
   const composition = { agentPreset, cwd, provider, model, ...(restrict && { restrict }) }
   const { sessions } = ctx.im
+
+  if (config.initialEffort !== undefined) {
+    ctx.on('agent/created', async ({ agent, source }) => {
+      if (source !== 'startup') return
+      const record = sessions.get(agent.session.id)
+      if (record?.owner !== name || record.composition.agentPreset !== agentPreset ||
+          record.composition.provider !== provider || record.composition.model !== model) return
+      const { modelSelection } = ctx.sessionProjections.getProjections(agent.session, ['modelSelection']).values
+      if (modelSelection?.next !== null) return
+      const current = agent.model.current()
+      if (current?.provider !== provider || current.model !== model || current.reasoningEffort !== undefined) return
+      const initial = await catalog.validateSelection(ctx, { provider, model, reasoningEffort: config.initialEffort })
+      agent.model.select(initial)
+    })
+  }
+
+  const menus = config.modelCommands ? createMenus(ctx, catalog, sendMenu, config.menuTimeoutMs) : undefined
+  if (menus) installCallbacks(ctx, menus.onClick)
 
   // Both listeners prepend. Install commands in this scope so the access check always runs first.
   await commands.apply(ctx, commands.Config({ resettable: ['dispatcher', name] }))
@@ -46,10 +70,12 @@ export async function apply(ctx, config) {
     if (current && !isDeepStrictEqual(current.composition, composition)) {
       await sessions.reset(key, 'chat-router:composition', { expectedGeneration: current.generation })
     }
-    const record = await sessions.ensure({
+    const ensure = () => sessions.ensure({
       key, owner: name, composition,
       bindings: [{ chat: chat.key, home: true, writable: source.writable }],
     })
+    if (menus && await menus.handle(event, ensure)) return { kind: 'handled', by: name }
+    const record = await ensure()
     await event.deliver(record.sessionId, {
       mode: 'followup', media: true,
       header: [

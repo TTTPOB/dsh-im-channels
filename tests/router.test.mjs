@@ -7,16 +7,25 @@ import { pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include, { parseEntryYaml } from '@deepseek-ai/cordis-plugin-include'
+import { AgentModel, modelSelectionProjectionDefinition as projection } from '@deepseek-ai/dsh-agent'
 import { h } from '@deepseek-ai/cordis-plugin-im-core'
 
 const tg = 'telegram:42'
 const bots = [tg, 'weixin:first', 'weixin:second'].map(id => ({ id, selfId: id.split(':')[1] }))
 
-async function run(root, check, model = 'mock') {
+async function run(root, check, model = 'mock', overrides = {}) {
   const ctx = new Context()
   try {
     ctx.baseUrl = pathToFileURL(root).href + '/'
     for (const [key, value] of Object.entries({
+      llm: {
+        listProviders: () => [{ id: 'alt', name: 'Alternate' }],
+        listModels: async () => [{ id: 'chat', name: 'Chat' }],
+        resolveModelInfo: async () => ({ reasoning: { efforts: [{ id: 'fast', name: 'Fast' }] } }),
+        isModelInCatalog: async () => true,
+        resolveCallConfig: async input => input,
+      },
+      sessionProjections: { getProjections: s => ({ values: { modelSelection: projection.wire.view(s.state) } }) },
       agents: { get() {} }, sessions: {}, sessionPersistence: { async stat() {} },
       attachments: {}, commands: {}, credentials: { async modifyRecord() {} }, satori: { bots }, bots,
     })) ctx.provide(key, value)
@@ -36,6 +45,8 @@ async function run(root, check, model = 'mock') {
     const patches = parseEntryYaml(example.replace('<MODEL>', model).replaceAll('/srv/im', root)
       .replace('<BOT_ID>', bots[0].selfId).replace('<USER_ID>', 'a').replace('<SECOND_USER_ID>', 'b')
       .replace('<PRIVATE_CHAT_ID>', 'a').replace('<GROUP_CHAT_ID>', 'group'))
+    const route = patches.flatMap(p => p.insert ?? []).find(row => row.id === 'im-chat-router').config
+    Object.assign(route, overrides)
     await ctx.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(path).href, patches } })
     await ctx.loader.await()
     const im = ctx.im
@@ -60,11 +71,73 @@ async function run(root, check, model = 'mock') {
       await im.intake.idle()
       assert.equal(im.store.pending().length, 0)
     }
-    await check({ send, deliveries, replies, connector, im })
+    async function open(id, source, events = [], initial = { provider: route.provider, model: route.model }) {
+      const session = { id, state: events.reduce(projection.apply, projection.init()), append(type, data) {
+        this.state = projection.apply(this.state, { type, data })
+        events.push({ type, data })
+      } }
+      const agent = { session, model: new AgentModel(() => session.state, session, initial) }
+      await ctx.serial('agent/created', { agent, source })
+      return agent
+    }
+    await check({ send, deliveries, replies, connector, im, open, route })
   } finally {
     await ctx.fiber.dispose()
   }
 }
+
+test('Loader: menu selections survive replay, /new initializes a fresh route even with commands disabled', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-menu-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  t.mock.property(process, 'env', {
+    TELEGRAM_API_ID: '123', TELEGRAM_API_HASH: 'test', TELEGRAM_BOT_TOKEN: `${bots[0].selfId}:test`,
+  })
+  const events = []
+  let id
+  const wx = bots[1]
+  const options = { initialEffort: 'quiet' }
+  await run(root, async ({ send, deliveries, replies, im, open, route }) => {
+    await send('1', 'a', 'a', '/model', wx)
+    id = im.sessions.list()[0].sessionId
+    const agent = await open(id, 'startup', events)
+    assert.deepEqual(agent.model.current(), { provider: route.provider, model: route.model, reasoningEffort: options.initialEffort })
+    im.sessions.agent = async target => { assert.equal(target, id); return agent }
+    await send('2', 'a', 'a', '1', wx)
+    await send('3', 'a', 'a', '1', wx)
+    assert.equal(events.length, 1)
+    await send('4', 'a', 'a', '1', wx)
+    assert.equal(events.length, 2)
+    assert.equal(deliveries.length, 0)
+    assert.equal(replies.length, 4)
+    await send('5', 'a', 'a', 'hello', wx)
+    assert.equal(deliveries.length, 1)
+  }, 'mock', options)
+  await run(root, async ({ send, im, open, route }) => {
+    const selection = { provider: 'alt', model: 'chat', reasoningEffort: 'fast' }
+    const resumed = await open(id, 'resume', events)
+    assert.deepEqual(resumed.model.current(), selection)
+    const fallback = { provider: route.provider, model: route.model }
+    for (const history of [
+      [{ type: 'model/selection', data: fallback }],
+      [{ type: 'request/header', data: { header: { config: fallback } } }],
+      [{ type: 'model/selection', data: selection }],
+    ]) {
+      await open(id, 'startup', history)
+      assert.equal(history.length, 1)
+    }
+    const untouched = []
+    await open(id, 'resume', untouched)
+    await open('ordinary-web', 'startup', untouched)
+    await open(id, 'startup', untouched, selection)
+    await open(id, 'startup', untouched, { ...fallback, reasoningEffort: 'explicit' })
+    assert.deepEqual(untouched, [])
+    await send('6', 'a', 'a', '/new', wx)
+    const next = im.sessions.list()[0].sessionId
+    assert.notEqual(next, id)
+    const fresh = await open(next, 'startup')
+    assert.deepEqual(fresh.model.current(), { ...fallback, reasoningEffort: options.initialEffort })
+  }, 'mock', { ...options, modelCommands: false })
+})
 
 test('Loader: chat isolation, command scope and durable restart', async t => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-channels-'))
