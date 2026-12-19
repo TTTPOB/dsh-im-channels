@@ -7,6 +7,7 @@ import * as catalog from './catalog.js'
 import { createMenus } from './menu.js'
 import { installCallbacks, sendMenu } from '../telegram/menu.js'
 
+import { inboxId, matchesInbox } from '../telegram/inbox.js'
 import { installCommands, withHelp } from '../telegram/commands.js'
 import { createBatches } from './batches.js'
 import { timingSchema } from './timing.js'
@@ -62,20 +63,23 @@ export async function apply(ctx, config) {
     const { message, source } = event
     const { chat, sender } = message
     const platform = chat.bot.split(':', 1)[0]
-    if (!['telegram', 'weixin'].includes(platform) || !source.id.startsWith('im-connector:')) return next()
+    const inbox = source.id.startsWith('telegram-inbox:')
+    if (!inbox && (!['telegram', 'weixin'].includes(platform) || !source.id.startsWith('im-connector:'))) return next()
+    if (sender.self || (inbox && !matchesInbox(source, chat))) return { kind: 'ignored' }
+    if (!inbox) {
+      if (ctx.im.sources.get(inboxId(chat.key))) return { kind: 'ignored' }
+      // Access edits replace the source without restarting the adapter. Recheck queued messages too.
+      const reason = accessError(source, platform)
+      if (reason) return { kind: 'ignored', reason }
+      if (!source.users.includes(sender.id) || (source.chats?.length && !source.chats.includes(chat.ref.id))) {
+        return { kind: 'ignored' }
+      }
+      if (!message.addressed && (message.command || !batches.collecting(message))) return { kind: 'ignored' }
+      const outcome = await withHelp(event, next, config.modelCommands)
+      if (outcome.kind === 'handled') return outcome
+    }
 
-    // Access edits replace the source without restarting the adapter. Recheck queued messages too.
-    const reason = accessError(source, platform)
-    if (reason) return { kind: 'ignored', reason }
-    if (sender.self || !source.users.includes(sender.id) ||
-        (source.chats?.length && !source.chats.includes(chat.ref.id))) return { kind: 'ignored' }
-
-    // Intake has already persisted the message and media references for im_history.
-    if (!message.addressed && (message.command || !batches.collecting(message))) return { kind: 'ignored' }
-    const outcome = await withHelp(event, next, config.modelCommands)
-    if (outcome.kind === 'handled') return outcome
-
-    const key = `conversation:${chat.key}`
+    const key = inbox ? inboxId(chat.key) : `conversation:${chat.key}`
     const prior = sessions.deliveredTo(key, message.key)
     if (prior !== undefined) return { kind: 'handled', by: name, sessions: [prior] }
     const current = sessions.get(key)
@@ -86,8 +90,8 @@ export async function apply(ctx, config) {
       key, owner: name, composition,
       bindings: [{ chat: chat.key, home: true, writable: source.writable }],
     })
-    if (menus && await menus.handle(event, ensure)) return { kind: 'handled', by: name }
-    if (message.command && !['collect', 'cancel', 'done'].includes(message.command.name)) return { kind: 'ignored' }
+    if (!inbox && menus && await menus.handle(event, ensure)) return { kind: 'handled', by: name }
+    if (!inbox && message.command && !['collect', 'cancel', 'done'].includes(message.command.name)) return { kind: 'ignored' }
     const record = await ensure()
     await batches.accept(event, record)
     return { kind: 'handled', by: name, sessions: [record.sessionId] }

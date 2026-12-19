@@ -2,6 +2,7 @@ import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
 import { z } from 'zod'
 import { h } from '@deepseek-ai/satori-element'
 import { accessError } from '../access.js'
+import { inboxHeader, matchesInbox } from '../telegram/inbox.js'
 import { advance } from './timing.js'
 import { createAttachmentDelivery } from './attachments.js'
 
@@ -68,16 +69,19 @@ export async function createBatches(ctx, config, options) {
     const record = sessions.get(row.session)
     const source = sources.get(row.source)
     if (record && !source) return true
-    if (record && source.bot === chat.bot && !accessError(source, chat.bot.split(':')[0]) &&
-        source.users.includes(sender.id) && (!source.chats?.length || source.chats.includes(chat.ref.id)) &&
-        !sessions.deliveredTo(record.key, id)) {
+    const inbox = source && matchesInbox(source, chat)
+    const admitted = record && (inbox
+      ? record.key === source.id && record.bindings.length === 1 && record.bindings[0].chat === chat.key && !record.bindings[0].writable
+      : source.id.startsWith('im-connector:') && source.bot === chat.bot && !accessError(source, chat.bot.split(':')[0]) &&
+        source.users.includes(sender.id) && (!source.chats?.length || source.chats.includes(chat.ref.id)))
+    if (admitted && !sessions.deliveredTo(record.key, id)) {
       try {
         const active = () => !stopped && sources.get(row.source) === source
         const { media, notes = [] } = await attachments(record, content, active)
         if (stopped) return false
         if (!active() || !sessions.get(row.session)) return true
         await sessions.deliver(row.session, { id, mode: 'followup', media, content,
-          header: [source.writable ? header : 'This chat is read-only.', ...notes].join('\n') })
+          header: [inbox ? inboxHeader : source.writable ? header : 'This chat is read-only.', ...notes].join('\n') })
       } catch (error) {
         if (!error.permanent) throw error
         ctx.logger.warn('IM batch rejected: %s', String(error))
@@ -121,7 +125,8 @@ export async function createBatches(ctx, config, options) {
   }
   async function accept(event, record) {
     const { message: m, source } = event
-    const key = laneOf(m), now = Date.now()
+    const inbox = matchesInbox(source, m.chat)
+    const key = inbox ? source.id : laneOf(m), now = Date.now()
     const command = m.command?.name
     let reply
     await update(key, previous => {
@@ -131,7 +136,9 @@ export async function createBatches(ctx, config, options) {
       // Intake retries the last message if its outcome write was interrupted.
       if (previous?.session === record.sessionId && previous.seq >= m.seq) return
       row.seq = m.seq
-      if (command === 'collect') {
+      if (inbox) {
+        row.ready.push([m])
+      } else if (command === 'collect') {
         if (!row.collecting) seal(row)
         row.collecting = true
         reply = `正在收集（已有 ${row.items.length} 条）。发送 /done [说明] 提交，/cancel 取消。`

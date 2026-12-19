@@ -2,12 +2,14 @@ import TelegramBot, { accountId } from '@deepseek-ai/cordis-plugin-im-adapter-te
 import z from '@deepseek-ai/schemastery'
 import { enableLocalUploads } from '../local-files.js'
 import { assertAccess } from '../access.js'
+import { inboxId, installInbox } from './inbox.js'
 
 export const name = 'im-connector-telegram'
 export const inject = ['imConnector', 'telegram-store']
 export const Config = z.object({
   bot: z.union([z.object({
     appId: z.string().required(),
+    inboxChannelId: z.string(),
     users: z.array(z.string()).required(),
     chats: z.array(z.string()).required(),
   }), z.const(undefined)]),
@@ -50,6 +52,7 @@ class ConnectorTelegramBot extends TelegramBot {
   async receive(session) {
     if (session.type !== 'message') return super.receive(session)
     const message = scopeMessage(session.message)
+    if (this.ctx?.get('im')?.sources.get(inboxId(`${this.id}|${message.chat.id}`))) return super.receive(session)
     const blocks = message.content.children
     // Telegram wraps text in a paragraph; IM intake parses only top-level text.
     const paragraph = blocks[0]?.type === 'p' ? blocks[0] : undefined
@@ -94,6 +97,7 @@ export async function apply(ctx, { bot }) {
     const id = satoriId(bot.appId)
     const access = { users: bot.users, chats: bot.chats, writable: true }
     assertAccess(access)
+    if (bot.inboxChannelId !== undefined) installInbox(ctx, id, bot.inboxChannelId, access.chats)
     const existing = connector.list().find(item => item.satoriId === id)
     if (existing) {
       // Apply grants before restoring the adapter. Preserve the operator's enabled switch.

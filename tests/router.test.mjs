@@ -13,7 +13,7 @@ import { h } from '@deepseek-ai/cordis-plugin-im-core'
 const tg = 'telegram:42'
 const bots = [tg, 'weixin:first', 'weixin:second'].map(id => ({ id, selfId: id.split(':')[1] }))
 
-async function run(root, check, model = 'mock', overrides = {}) {
+async function run(root, check, model = 'mock', overrides = {}, inboxChannelId) {
   const ctx = new Context()
   try {
     ctx.baseUrl = pathToFileURL(root).href + '/'
@@ -46,6 +46,7 @@ async function run(root, check, model = 'mock', overrides = {}) {
       .replace('<BOT_ID>', bots[0].selfId).replace('<USER_ID>', 'a').replace('<SECOND_USER_ID>', 'b')
       .replace('<PRIVATE_CHAT_ID>', 'a').replace('<GROUP_CHAT_ID>', 'group'))
     const route = patches.flatMap(p => p.insert ?? []).find(row => row.id === 'im-chat-router').config
+    if (inboxChannelId) patches.flatMap(p => p.insert ?? []).find(row => row.id === 'im-connector-telegram').config.bot.inboxChannelId = inboxChannelId
     Object.assign(route, { attachmentMode: 'inline', batching: { textMs: 1 } }, overrides)
     await ctx.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(path).href, patches } })
     await ctx.loader.await()
@@ -53,6 +54,7 @@ async function run(root, check, model = 'mock', overrides = {}) {
     const deliveries = [], replies = []
     const deliver = im.sessions.deliver.bind(im.sessions)
     im.sessions.deliver = async (target, input) => deliveries.push({ target, input })
+    const publish = im.send.bind(im)
     im.send = async (chat, text) => replies.push({ chat, text })
     // Already-mounted fake bots supply the transport; Connector still owns durable access and sources.
     const connector = ctx.imConnector
@@ -65,7 +67,7 @@ async function run(root, check, model = 'mock', overrides = {}) {
     }
     im.intake.release()
     async function send(id, chat, sender = 'a', text = '@ExampleBot hello', bot = bots[0], media = [], name) {
-      const message = { id, chat: { id: chat, ...(name && { name }), type: chat === 'group' ? 'group' : 'direct' },
+      const message = { id, chat: { id: chat, ...(name && { name }), type: chat === 'group' || chat.startsWith('-') ? 'group' : 'direct' },
         sender: { id: sender }, time: Date.now(), mentions: { self: text.startsWith('/') || text.startsWith('@ExampleBot'), users: [] },
         content: h('message', h.text(text), ...media) }
       await im.intake.receive({ type: 'message', message, bot, event: { id } })
@@ -82,7 +84,7 @@ async function run(root, check, model = 'mock', overrides = {}) {
       await ctx.serial('agent/created', { agent, source })
       return agent
     }
-    await check({ ctx, deliver, send, deliveries, replies, connector, im, open, route })
+    await check({ ctx, deliver, publish, send, deliveries, replies, connector, im, open, route })
   } finally {
     await ctx.fiber.dispose()
   }
@@ -222,6 +224,63 @@ test('Loader: help extends the official response and respects disabled model men
       assert.equal(deliveries.length, 0)
     }, 'mock', { modelCommands })
   }
+})
+
+test('Loader: channel posts use an isolated read-only session, never menus, commands or interactive batching', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-inbox-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  t.mock.property(process, 'env', {
+    TELEGRAM_API_ID: '123', TELEGRAM_API_HASH: 'test', TELEGRAM_BOT_TOKEN: `${bots[0].selfId}:test`,
+  })
+  const channel = '-1001234567890', key = `${tg}|${channel}`
+  const options = { attachmentMode: 'workspace', batching: { textMs: 1000 } }
+  let sessionId
+  await run(root, async ({ send, im, ctx, deliveries, replies, publish }) => {
+    const paths = []
+    ctx.attachments.saveFile = async ({ data }) => ({ name: 'note.pdf', bytes: data.length, attachmentId: 'file' })
+    const services = {
+      workingDirectory: { ensure: async () => root },
+      fs: { resolve: name => join(root, name), writeBytes: async path => paths.push(path), processPath: target => target },
+    }
+    im.agentHost.open = async () => ({ ctx: { get: name => services[name] } })
+    await send('post', channel, '', 'saved article', bots[0], [h('file', { src: 'data:application/pdf;base64,QUJD' })])
+    await send('cmd', channel, channel, '/new')
+    await send('menu', channel, 'a', '/model')
+    await send('collect', channel, '', '/collect')
+    await send('last', channel, '', 'another article')
+    await send('post', channel, '', 'saved article')
+    await send('unknown', '-1001234567891', '', 'wrong peer')
+    await send('stranger', 'a', '', 'wrong sender')
+    await send('foreign', channel, '', 'wrong bot', { id: 'telegram:88', selfId: '88' })
+    await t.waitFor(() => assert.equal(deliveries.length, 5))
+    assert.deepEqual(replies, [])
+    assert.equal(im.sessions.list().length, 1)
+    const [record] = im.sessions.list()
+    sessionId = record.sessionId
+    assert.deepEqual(record.bindings, [{ chat: key, home: true, writable: false }])
+    assert.equal(record.parent, undefined)
+    assert.deepEqual(deliveries.map(d => d.input.content.map(m => m.text.split('\n')[0])),
+      [['saved article'], ['/new'], ['/model'], ['/collect'], ['another article']])
+    assert.ok(deliveries.every(d => d.target === sessionId && !d.input.media && d.input.header.startsWith('Collection inbox:')))
+    assert.equal(paths.length, 1)
+    assert.ok(deliveries[0].input.header.includes(paths[0]))
+    assert.equal(im.history.latest(`${tg}|-1001234567891`), undefined)
+    assert.equal(im.history.latest('telegram:88|' + channel), undefined)
+    assert.equal(im.history.latest(`${tg}|a`), undefined)
+    const blocked = await publish(key, 'not sent')
+    assert.equal(blocked.dropped, true)
+    await send('normal', 'a', 'a', '/collect')
+    assert.equal(replies.length, 1)
+    assert.equal(im.sessions.list().length, 2)
+    assert.equal(im.sessions.get(`conversation:${tg}|a`).bindings[0].writable, true)
+  }, 'mock', options, channel)
+  await run(root, async ({ send, deliveries }) => {
+    await send('last', channel, '', 'another article')
+    await send('fresh', channel, channel, 'fresh')
+    await t.waitFor(() => assert.equal(deliveries.length, 1))
+    assert.equal(deliveries[0].target, sessionId)
+    assert.equal(deliveries[0].input.content[0].text, 'fresh')
+  }, 'mock', options, channel)
 })
 
 test('Loader: nine Weixin images stage in order without model image blocks; silent groups stay in history', async t => {

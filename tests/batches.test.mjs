@@ -6,7 +6,7 @@ import { createBatches } from '../src/chat-router/batches.js'
 async function fixture(t) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 })
   const rows = new Map(), deliveries = [], admitted = new Set()
-  const source = { id: 'src', users: ['a', 'b'], chats: ['group'], bot: 'telegram:42', writable: true }
+  const source = { id: 'im-connector:src', users: ['a', 'b'], chats: ['group'], bot: 'telegram:42', writable: true }
   const record = { key: 'key', sessionId: 'session' }
   const chat = { bot: source.bot, key: 'telegram:42|group', ref: { id: 'group' } }
   let close, batches

@@ -123,22 +123,23 @@ test('a bot cannot start with open access, mismatched credentials or missing MTP
   assert.throws(() => platform.adapterConfig(bot, {}, token), /TELEGRAM_API_HASH/)
 })
 
-async function intake(t) {
+async function intake(t, inboxChannelId) {
   const { platform } = await mount(t)
   const received = []
   const adapter = {
-    username: 'ExampleBot', selfId: bot.appId,
+    username: 'ExampleBot', selfId: bot.appId, id: `telegram:${bot.appId}`,
+    ctx: { get: () => ({ sources: { get: id => id === `telegram-inbox:telegram:${bot.appId}|${inboxChannelId}` } }) },
     context: { parallel(session) { received.push(session.message) } },
     dispatch() {},
     fileUrl: id => `satori:telegram/${bot.appId}/file/${id}`,
   }
-  return async (text, media = [null], type = 'chat', chatId = -42, reply = false) => {
+  return async (text, media = [null], type = 'chat', chatId = -42, reply = false, sender) => {
     const entities = text.startsWith('/')
       ? [{ _: 'messageEntityBotCommand', offset: 0, length: text.split(' ')[0].length }]
       : []
     if (text.startsWith('@')) entities.push({ _: 'messageEntityMention', offset: 0, length: text.split(' ')[0].length })
     const message = decodeMessages(adapter, media.map((item, index) => ({
-      isMention: false, replyToMessage: reply ? { id: 7, sender: { type: 'user', id: 123 } } : undefined,
+      sender, isMention: false, replyToMessage: reply ? { id: 7, sender: { type: 'user', id: 123 } } : undefined,
       id: index + 1, chat: { type, id: chatId }, date: new Date(), media: item,
       text, textWithEntities: { text, entities },
     })))
@@ -146,6 +147,29 @@ async function intake(t) {
     return received.pop()
   }
 }
+
+test('marked channel peers preserve anonymous authors, channel senders and slash text for other bots', async t => {
+  const channel = -1000000000000 - 1234567890
+  const receive = await intake(t, String(channel))
+  for (const sender of [null, { type: 'anonymous', displayName: 'anonymous' }, { type: 'chat', id: channel }]) {
+    const post = await receive('/new@OtherBot', [null], 'chat', channel, false, sender)
+    assert.equal(post.chat.id, String(channel))
+    assert.equal(post.chat.type, 'group')
+    assert.equal(post.sender.id, sender?.id ? String(channel) : '')
+    assert.equal(post.id, `${channel}:1`)
+    assert.equal(post.content.children[0].children[0].attrs.content, '/new@OtherBot')
+  }
+  assert.equal(await receive('/new@OtherBot'), undefined)
+})
+
+test('only a distinct marked channel can be configured for anonymous admission', async () => {
+  const ctx = new Context()
+  try {
+    for (const inboxChannelId of ['1234567890', '-42', '-1001234567890']) {
+      await assert.rejects(telegram.apply(ctx, { bot: { appId: '123', users: ['1'], chats: ['-1001234567890'], inboxChannelId } }), /marked Telegram channel/)
+    }
+  } finally { await ctx.fiber.dispose() }
+})
 
 test('Telegram addresses direct replies and mentions, but not ordinary group messages', async t => {
   const receive = await intake(t)
