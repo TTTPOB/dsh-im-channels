@@ -3,6 +3,7 @@ import { isAbsolute, join } from 'node:path'
 import { Adapter, ElementRegistry, PlatformError, Status, h } from '@deepseek-ai/cordis-plugin-im-core'
 import z from '@deepseek-ai/schemastery'
 import { FileStorage, MediaType, MessageBuilder, WeChatBot } from '@wechatbot/wechatbot'
+import { enableLocalUploads } from '../local-files.js'
 import { assertAccess } from '../access.js'
 
 export const name = 'im-connector-weixin'
@@ -205,6 +206,7 @@ class WeixinBot extends Adapter {
 }
 
 export function apply(ctx, { storageDir }) {
+  enableLocalUploads(ctx)
   if (!isAbsolute(storageDir)) throw new Error('Weixin storageDir must be an absolute path.')
   ctx.effect(() => ctx.imConnector.registerPlatform({
     id: 'weixin', options: z.object({}), adapter: WeixinBot, satoriId, provision,

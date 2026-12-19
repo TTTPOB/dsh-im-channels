@@ -4,9 +4,17 @@ import { Context } from '@deepseek-ai/cordis'
 import { accountId, decodeMessages } from '@deepseek-ai/cordis-plugin-im-adapter-telegram'
 import * as telegram from '../src/telegram/index.js'
 
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import Http from '@deepseek-ai/cordis-plugin-http'
+import { createResourceFetcher } from '@deepseek-ai/cordis-plugin-im-core'
+
 async function mount(t) {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
+  await ctx.plugin(Http).await()
   const platforms = new Map()
   ctx.provide('telegram-store', {})
   ctx.provide('imConnector', {
@@ -17,8 +25,44 @@ async function mount(t) {
   })
   const fiber = ctx.plugin(telegram)
   await fiber.await()
-  return { platform: platforms.get('telegram'), fiber, platforms }
+  return { platform: platforms.get('telegram'), fiber, platforms, ctx }
 }
+
+test('local STEP reaches MTProto intact, with and without a quote', async t => {
+  const { platform, ctx } = await mount(t)
+  const dir = await mkdtemp(join(tmpdir(), 'im-upload-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const name = '零件 A.step'
+  const data = Buffer.alloc(2801436, 0x35)
+  data.write('ISO-10303-21;')
+  await writeFile(join(dir, name), data)
+  const src = pathToFileURL(join(dir, name)).href
+  const fetch = createResourceFetcher(ctx)
+  const signal = new AbortController().signal
+  const sent = []
+  const adapter = { client: {
+    async uploadMedia(media) {
+      assert.equal(media.fileName, name)
+      assert.equal(media.fileSize, data.length)
+      assert.equal(media.type, 'document')
+      assert.ok(data.equals(media.file))
+      return { fileId: 'uploaded-document' }
+    },
+    async sendMedia(peer, payload, options) {
+      sent.push([peer, payload.file, options.replyTo])
+      return { id: 8, date: new Date() }
+    },
+  } }
+  const api = platform.adapter.prototype
+  const resource = await api.upload.call(adapter, { kind: 'file', src, meta: { name } }, 'account', { fetch, signal })
+  const payload = { kind: 'media', media: { type: resource.extra.type, file: resource.key }, callbacks: {}, text: '', entities: [] }
+  const chat = { id: '123', type: 'direct' }
+  for (const quote of ['123:7', undefined]) {
+    await api.sendPayload.call(adapter, payload, { chat }, { quote, options: {} })
+  }
+  assert.deepEqual(sent, [[123, 'uploaded-document', 7], [123, 'uploaded-document', undefined]])
+  await assert.rejects(ctx.http.post(src), /Method Not Allowed/)
+})
 
 const bot = { appId: '123', access: { users: ['1'], chats: ['1'], writable: true } }
 const token = `${bot.appId}:synthetic`
@@ -88,11 +132,13 @@ async function intake(t) {
     dispatch() {},
     fileUrl: id => `satori:telegram/${bot.appId}/file/${id}`,
   }
-  return async (text, media = [null], type = 'chat', chatId = -42) => {
+  return async (text, media = [null], type = 'chat', chatId = -42, reply = false) => {
     const entities = text.startsWith('/')
       ? [{ _: 'messageEntityBotCommand', offset: 0, length: text.split(' ')[0].length }]
       : []
+    if (text.startsWith('@')) entities.push({ _: 'messageEntityMention', offset: 0, length: text.split(' ')[0].length })
     const message = decodeMessages(adapter, media.map((item, index) => ({
+      isMention: false, replyToMessage: reply ? { id: 7, sender: { type: 'user', id: 123 } } : undefined,
       id: index + 1, chat: { type, id: chatId }, date: new Date(), media: item,
       text, textWithEntities: { text, entities },
     })))
@@ -100,6 +146,15 @@ async function intake(t) {
     return received.pop()
   }
 }
+
+test('Telegram addresses direct replies and mentions, but not ordinary group messages', async t => {
+  const receive = await intake(t)
+  assert.equal((await receive('hello')).mentions.self, false)
+  assert.equal((await receive('reply', [null], 'chat', -42, true)).mentions.self, true)
+  assert.equal((await receive('@OtherBot hi')).mentions.self, false)
+  assert.equal((await receive('@EXAMPLEBot hi')).mentions.self, true)
+  assert.equal((await receive('hi', [null], 'user', 123)).mentions.self, true)
+})
 
 test('only commands for this Telegram bot reach IM as top-level slash commands', async t => {
   const receive = await intake(t)

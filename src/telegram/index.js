@@ -1,5 +1,6 @@
 import TelegramBot, { accountId } from '@deepseek-ai/cordis-plugin-im-adapter-telegram'
 import z from '@deepseek-ai/schemastery'
+import { enableLocalUploads } from '../local-files.js'
 import { assertAccess } from '../access.js'
 
 export const name = 'im-connector-telegram'
@@ -86,6 +87,7 @@ function adapterConfig(bot, _options, secret) {
 }
 
 export async function apply(ctx, { bot }) {
+  enableLocalUploads(ctx)
   const connector = ctx.imConnector
   let create
   if (bot) {
