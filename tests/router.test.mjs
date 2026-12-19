@@ -141,6 +141,25 @@ test('Loader: menu selections survive replay, /new initializes a fresh route eve
   }, 'mock', { ...options, modelCommands: false })
 })
 
+test('Loader: help extends the official response and respects disabled model menus', async t => {
+  t.mock.property(process, 'env', {
+    TELEGRAM_API_ID: '123', TELEGRAM_API_HASH: 'test', TELEGRAM_BOT_TOKEN: `${bots[0].selfId}:test`,
+  })
+  for (const modelCommands of [true, false]) {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-help-'))
+    t.after(() => rm(root, { recursive: true, force: true }))
+    await run(root, async ({ send, replies, deliveries }) => {
+      await send('help', 'group', 'a', '/help')
+      assert.equal(replies.length, 1)
+      for (const name of ['stop', 'new', 'help', 'clear', 'status', 'compact', 'collect', 'done', 'cancel']) {
+        assert.ok(replies[0].text.includes('/' + name), name)
+      }
+      for (const name of ['model', 'effort']) assert.equal(replies[0].text.includes('/' + name), modelCommands)
+      assert.equal(deliveries.length, 0)
+    }, 'mock', { modelCommands })
+  }
+})
+
 test('Loader: two automatic photos enter a single native Agent followup', async t => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-photos-'))
   t.after(() => rm(root, { recursive: true, force: true }))

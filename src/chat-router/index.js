@@ -7,12 +7,14 @@ import * as catalog from './catalog.js'
 import { createMenus } from './menu.js'
 import { installCallbacks, sendMenu } from '../telegram/menu.js'
 
+import { installCommands, withHelp } from '../telegram/commands.js'
 import { createBatches } from './batches.js'
 import { timingSchema } from './timing.js'
 
 export const name = 'chat-router'
-export const inject = [...commands.inject, 'llm', 'sessionProjections']
+export const inject = [...commands.inject, 'satori', 'llm', 'sessionProjections']
 export const Config = z.object({
+  commandLanguages: z.array(z.string()).default(['zh', 'en']),
   batching: timingSchema,
   initialEffort: z.string(),
   modelCommands: z.boolean().default(true),
@@ -45,6 +47,7 @@ export async function apply(ctx, config) {
     })
   }
 
+  installCommands(ctx, config)
   const batches = await createBatches(ctx, config.batching)
   const menus = config.modelCommands ? createMenus(ctx, catalog, sendMenu, config.menuTimeoutMs) : undefined
   if (menus) installCallbacks(ctx, menus.onClick)
@@ -65,7 +68,7 @@ export async function apply(ctx, config) {
 
     // Intake has already persisted the message and media references for im_history.
     if (!message.addressed && (message.command || !batches.collecting(message))) return { kind: 'ignored' }
-    const outcome = await next()
+    const outcome = await withHelp(event, next, config.modelCommands)
     if (outcome.kind === 'handled') return outcome
 
     const key = `conversation:${chat.key}`
