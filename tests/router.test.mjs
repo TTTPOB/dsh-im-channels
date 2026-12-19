@@ -64,8 +64,8 @@ async function run(root, check, model = 'mock', overrides = {}) {
       }
     }
     im.intake.release()
-    async function send(id, chat, sender = 'a', text = '@ExampleBot hello', bot = bots[0], media = []) {
-      const message = { id, chat: { id: chat, type: chat === 'group' ? 'group' : 'direct' },
+    async function send(id, chat, sender = 'a', text = '@ExampleBot hello', bot = bots[0], media = [], name) {
+      const message = { id, chat: { id: chat, ...(name && { name }), type: chat === 'group' ? 'group' : 'direct' },
         sender: { id: sender }, time: Date.now(), mentions: { self: text.startsWith('/') || text.startsWith('@ExampleBot'), users: [] },
         content: h('message', h.text(text), ...media) }
       await im.intake.receive({ type: 'message', message, bot, event: { id } })
@@ -139,6 +139,70 @@ test('Loader: menu selections survive replay, /new initializes a fresh route eve
     const fresh = await open(next, 'startup')
     assert.deepEqual(fresh.model.current(), { ...fallback, reasoningEffort: options.initialEffort })
   }, 'mock', { ...options, modelCommands: false })
+})
+
+test('Loader: IM sessions join their native workspace and keep a manual rename on resume', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-sidebar-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  t.mock.property(process, 'env', {
+    TELEGRAM_API_ID: '123', TELEGRAM_API_HASH: 'test', TELEGRAM_BOT_TOKEN: `${bots[0].selfId}:test`,
+  })
+  await run(root, async ({ ctx, im, send, open, route }) => {
+    const members = new Set(), titles = new Map()
+    const workspace = { sessionIds: [], attachSession(id) { members.add(id) } }
+    ctx.provide('workspaceRegistry', {
+      create(cwd) { assert.equal(cwd, route.cwd); return workspace }, archivedSessionIds: [],
+    })
+    ctx.sessions.get = () => undefined
+    ctx.provide('sessionTitle', {
+      get: s => titles.get(s.id), rename: (s, title) => titles.set(s.id, title),
+    })
+    await ctx.loader.await()
+    const groupName = 'Test group'
+    await send('g', 'group', 'a', '@ExampleBot hi', bots[0], [], groupName)
+    const id = im.sessions.list()[0].sessionId
+    await open(id, 'startup')
+    assert.ok(members.has(id))
+    assert.equal(titles.get(id), `Telegram · ${groupName}`)
+    titles.set(id, 'My custom title')
+    await open(id, 'resume')
+    assert.equal(titles.get(id), 'My custom title')
+    for (const bot of bots.slice(1)) await send('wx', 'a', 'a', 'hello', bot)
+    for (const record of im.sessions.list().slice(1)) await open(record.sessionId, 'startup')
+    await open('unrelated', 'startup')
+    assert.equal(members.size, 3)
+    assert.equal(new Set(titles.values()).size, 3)
+    assert.ok([...titles.values()].slice(1).every(title => /^微信 · 私聊 \d+$/.test(title)))
+  })
+})
+
+test('Loader: backfill persisted IM sessions, skipping uncreated generations and already attached agents', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-backfill-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  t.mock.property(process, 'env', {
+    TELEGRAM_API_ID: '123', TELEGRAM_API_HASH: 'test', TELEGRAM_BOT_TOKEN: `${bots[0].selfId}:test`,
+  })
+  await run(root, async ({ send }) => {
+    await send('dm', 'a', 'a', 'hello', bots[0], [], 'Contact')
+    await send('group', 'group')
+    await send('wx', 'a', 'a', 'hello', bots[1])
+  })
+  await run(root, async ({ ctx, im, open }) => {
+    const [dm, group, wx] = im.sessions.list()
+    const opened = [], titles = new Map()
+    const workspace = { sessionIds: [group.sessionId], attachSession(id) {
+      if (!this.sessionIds.includes(id)) this.sessionIds.push(id)
+    } }
+    ctx.sessions.get = () => undefined
+    ctx.sessionPersistence.stat = async id => id === wx.sessionId ? undefined : { size: 1 }
+    im.sessions.agent = async id => { opened.push(id); return open(id, 'resume') }
+    ctx.provide('workspaceRegistry', { create: () => workspace, archivedSessionIds: [] })
+    ctx.provide('sessionTitle', { get: s => titles.get(s.id), rename: (s, title) => titles.set(s.id, title) })
+    await ctx.loader.await()
+    await t.waitFor(() => assert.equal(titles.get(dm.sessionId), 'Telegram · Contact'))
+    assert.deepEqual(workspace.sessionIds, [group.sessionId, dm.sessionId])
+    assert.deepEqual(opened, [dm.sessionId])
+  })
 })
 
 test('Loader: help extends the official response and respects disabled model menus', async t => {

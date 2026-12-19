@@ -10,6 +10,7 @@ import { installCallbacks, sendMenu } from '../telegram/menu.js'
 import { installCommands, withHelp } from '../telegram/commands.js'
 import { createBatches } from './batches.js'
 import { timingSchema } from './timing.js'
+import { installWorkspace } from './workspace.js'
 
 export const name = 'chat-router'
 export const inject = [...commands.inject, 'satori', 'llm', 'sessionProjections']
@@ -47,6 +48,7 @@ export async function apply(ctx, config) {
     })
   }
 
+  installWorkspace(ctx, name)
   installCommands(ctx, config)
   const batches = await createBatches(ctx, config.batching)
   const menus = config.modelCommands ? createMenus(ctx, catalog, sendMenu, config.menuTimeoutMs) : undefined
