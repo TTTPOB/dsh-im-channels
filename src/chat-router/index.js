@@ -16,6 +16,8 @@ export const name = 'chat-router'
 export const inject = [...commands.inject, 'satori', 'llm', 'sessionProjections']
 export const Config = z.object({
   commandLanguages: z.array(z.string()).default(['zh', 'en']),
+  attachmentMode: z.union([z.const('workspace'), z.const('inline')]).default('workspace'),
+  attachmentConcurrency: z.natural().min(1).max(16).default(3),
   batching: timingSchema,
   initialEffort: z.string(),
   modelCommands: z.boolean().default(true),
@@ -50,7 +52,7 @@ export async function apply(ctx, config) {
 
   installWorkspace(ctx, name)
   installCommands(ctx, config)
-  const batches = await createBatches(ctx, config.batching)
+  const batches = await createBatches(ctx, config.batching, config)
   const menus = config.modelCommands ? createMenus(ctx, catalog, sendMenu, config.menuTimeoutMs) : undefined
   if (menus) installCallbacks(ctx, menus.onClick)
 

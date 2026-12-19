@@ -18,7 +18,7 @@ async function fixture(t) {
       async deliver(_, input) { deliveries.push(input); admitted.add(input.id) },
     } },
   }
-  async function restart() { await close?.(); batches = await createBatches(ctx) }
+  async function restart() { await close?.(); batches = await createBatches(ctx, undefined, { attachmentMode: 'inline', attachmentConcurrency: 1 }) }
   await restart()
   t.after(() => close())
   async function send(seq, sender = 'a', photo = false) {

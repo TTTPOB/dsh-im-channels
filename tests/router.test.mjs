@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
@@ -46,7 +46,7 @@ async function run(root, check, model = 'mock', overrides = {}) {
       .replace('<BOT_ID>', bots[0].selfId).replace('<USER_ID>', 'a').replace('<SECOND_USER_ID>', 'b')
       .replace('<PRIVATE_CHAT_ID>', 'a').replace('<GROUP_CHAT_ID>', 'group'))
     const route = patches.flatMap(p => p.insert ?? []).find(row => row.id === 'im-chat-router').config
-    Object.assign(route, { batching: { textMs: 1 } }, overrides)
+    Object.assign(route, { attachmentMode: 'inline', batching: { textMs: 1 } }, overrides)
     await ctx.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(path).href, patches } })
     await ctx.loader.await()
     const im = ctx.im
@@ -222,6 +222,77 @@ test('Loader: help extends the official response and respects disabled model men
       assert.equal(deliveries.length, 0)
     }, 'mock', { modelCommands })
   }
+})
+
+test('Loader: nine Weixin images stage in order without model image blocks; silent groups stay in history', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-stage-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  t.mock.property(process, 'env', {
+    TELEGRAM_API_ID: '123', TELEGRAM_API_HASH: 'test', TELEGRAM_BOT_TOKEN: `${bots[0].selfId}:test`,
+  })
+  await run(root, async ({ ctx, im, deliver, send }) => {
+    const turns = [], attempts = [], writes = []
+    let busy = 0, peak = 0
+    const policy = { mode: 'workspace-write' }
+    const session = {}
+    const services = {
+      workingDirectory: { ensure: async () => root },
+      sandboxPolicy: { resolve: input => input.session === session ? policy : undefined },
+      fs: {
+        sandboxMode: 'workspace-write', resolve: (name, { cwd }) => join(cwd, name), processPath: path => path,
+        async writeBytes(path, data, expected, signal, actual) {
+          if (actual !== policy) throw Error('missing policy')
+          await mkdir(dirname(path), { recursive: true })
+          await writeFile(path, data, { signal })
+          writes.push(path)
+        },
+      },
+    }
+    im.sessions.deliver = deliver
+    ctx.agents.withInitiator = (_, fn) => fn()
+    ctx.sessions.flush = async () => true
+    const agent = { session, ctx: { get: name => services[name] }, followup: message => turns.push(message) }
+    im.agentHost.open = async () => agent
+    ctx.attachments.saveFile = async ({ data }) => {
+      const n = Number(Buffer.from(data).toString())
+      attempts.push(n)
+      peak = Math.max(peak, ++busy)
+      try {
+        await new Promise(resolve => setTimeout(resolve, n === 1 ? 45 : 3))
+        if (n === 4 && attempts.filter(i => i === 4).length === 1) throw Error('temporary failure')
+        return { name: `image-${n}.jpg`, bytes: data.length, attachmentId: String(n) }
+      } finally { busy-- }
+    }
+    const image = n => h('img', { src: `data:image/jpeg;base64,${Buffer.from(String(n)).toString('base64')}` })
+    await send('quiet', 'group', 'a', '', bots[0], [image(99)])
+    assert.equal(im.history.latest(`${tg}|group`).seq, 1)
+    await send('start', 'a', 'a', '/collect', bots[1])
+    for (let n = 1; n <= 9; n++) await send(String(n), 'a', 'a', '', bots[1], [image(n)])
+    assert.deepEqual(attempts, [])
+    await send('done', 'a', 'a', '/done', bots[1])
+    await t.waitFor(() => assert.equal(turns.length, 1))
+    assert.deepEqual(turns[0].content.map(b => b.type), ['text'])
+    const text = turns[0].content[0].text
+    assert.equal(peak, 3)
+    assert.equal(attempts.length, 9)
+    assert.equal(writes.length, 8)
+    const labels = Array.from(text.matchAll(/\[图片 #(\d+\.1)\]/g), m => m[1])
+    assert.deepEqual(labels, Array.from({ length: 9 }, (_, i) => `${i + 2}.1`))
+    const paths = Array.from(text.matchAll(/^#(\d+\.1) (".*")$/gm), m => [m[1], JSON.parse(m[2])])
+    assert.deepEqual(paths.map(([id]) => id), labels.filter((_, i) => i !== 3))
+    for (const [id, path] of paths) assert.equal(await readFile(path, 'utf8'), String(parseInt(id) - 1))
+    assert.match(text, /read_image/)
+    const retry = await im.media.readFile(`${bots[1].id}|a`, labels[3])
+    assert.equal(Buffer.from(retry.data).toString(), '4')
+    await send('album', 'a', 'a', '', bots[0], Array.from({ length: 9 }, (_, i) => image(i + 1)))
+    await t.waitFor(() => assert.equal(turns.length, 2))
+    assert.deepEqual(turns[1].content.map(b => b.type), ['text'])
+    const album = turns[1].content[0].text
+    assert.deepEqual(Array.from(album.matchAll(/^#(1\.\d) /gm), m => m[1]),
+      Array.from({ length: 9 }, (_, i) => `1.${i + 1}`))
+    assert.match(album, /first image/)
+    assert.equal(writes.length, 17)
+  }, 'mock', { attachmentMode: 'workspace', attachmentConcurrency: 3, batching: { singleMediaMs: 1, multiMediaMs: 10 } })
 })
 
 test('Loader: two automatic photos enter a single native Agent followup', async t => {

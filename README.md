@@ -22,6 +22,14 @@
 
 在 `chat-router` 的 `batching` 下可设置毫秒数：`textMs`、`singleMediaMs`、`multiMediaMs`、`slowMediaMs`、`slowGapMs` 和 `maxWaitMs`。
 
+## 查看附件
+
+默认使用 `attachmentMode: workspace`。批次提交时，路由把图片、文件、音频和视频原件保存到会话工作目录下的 IM 文件目录（默认 `.dsh/im/`），按聊天分目录。模型先收到原消息、附件标签和对应路径。未唤醒的群消息、尚未提交或已取消的收集不会触发自动下载。
+
+需要看图时，助手用 `read_image` 打开对应路径。只收到图片、无法判断意图时，先看第一张。下载失败、写入受限或超过 IM 自动下载数量上限的附件仍保留标签，可按需用 `im_read_file` 补取。工作区副本由使用者管理，多个会话共用工作目录时也共享这些文件。
+
+路由的 `attachmentConcurrency` 限制所有聊天同时处理的附件数（默认 3，范围 1–16）。若希望在投递时直接给模型发送图片和文件块，可设置 `attachmentMode: inline`。
+
 ## 在聊天中切换模型
 
 - `/model`：先选提供方，再选模型。如果模型支持调节思考强度，选定强度后才生效。同名模型按提供方和模型 ID 区分。

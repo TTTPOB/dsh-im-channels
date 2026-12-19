@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { h } from '@deepseek-ai/satori-element'
 import { accessError } from '../access.js'
 import { advance } from './timing.js'
+import { createAttachmentDelivery } from './attachments.js'
 
 const message = z.looseObject({ key: z.string(), seq: z.number(), chat: z.looseObject({ key: z.string(), bot: z.string() }),
   sender: z.looseObject({ id: z.string() }), content: z.looseObject({ children: z.array(z.unknown()) }) })
@@ -13,10 +14,7 @@ const schema = defineDomain({ name: 'im_channel_batches', version: 1, tables: {
   })),
 } })
 const laneOf = m => JSON.stringify([m.chat.key, m.sender.id])
-const header = [
-  'Use im_reply on the last message. For files, use im_send_file with that message as quote.',
-  'Image labels identify the attached images in order. Inspect the images directly; use im_read_image only for a missing image or an older message.',
-].join('\n')
+const header = 'Use im_reply on the last message. For files, use im_send_file with that message as quote.'
 
 function seal(row) {
   if (row.items.length) row.ready.push(row.items)
@@ -25,7 +23,9 @@ function seal(row) {
 }
 
 // Only durable mutations share the writer. Media downloads and Agent admission run outside it.
-export async function createBatches(ctx, config) {
+export async function createBatches(ctx, config, options) {
+  const controller = new AbortController()
+  const attachments = createAttachmentDelivery(ctx.im, options, controller.signal)
   const domain = await ctx.storageDomain.open(schema)
   const table = domain.table('lanes')
   const rows = new Map(table.entries())
@@ -72,8 +72,12 @@ export async function createBatches(ctx, config) {
         source.users.includes(sender.id) && (!source.chats?.length || source.chats.includes(chat.ref.id)) &&
         !sessions.deliveredTo(record.key, id)) {
       try {
-        await sessions.deliver(row.session, { id, mode: 'followup', media: true, content,
-          header: source.writable ? header : 'This chat is read-only.' })
+        const active = () => !stopped && sources.get(row.source) === source
+        const { media, notes = [] } = await attachments(record, content, active)
+        if (stopped) return false
+        if (!active() || !sessions.get(row.session)) return true
+        await sessions.deliver(row.session, { id, mode: 'followup', media, content,
+          header: [source.writable ? header : 'This chat is read-only.', ...notes].join('\n') })
       } catch (error) {
         if (!error.permanent) throw error
         ctx.logger.warn('IM batch rejected: %s', String(error))
@@ -89,6 +93,7 @@ export async function createBatches(ctx, config) {
   }
   ctx.effect(() => async () => {
     stopped = true
+    controller.abort()
     for (const timer of timers.values()) clearTimeout(timer)
     await Promise.all(running.values())
     await writer

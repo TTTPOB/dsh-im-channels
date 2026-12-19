@@ -11,7 +11,7 @@ export const timingSchema = z.object({
 
 const mediaTypes = new Set(['img', 'video', 'audio', 'file'])
 
-function countMedia(node) {
+export function countMedia(node) {
   let count = mediaTypes.has(node.type) ? 1 : 0
   for (const child of node.children) count += countMedia(child)
   return count

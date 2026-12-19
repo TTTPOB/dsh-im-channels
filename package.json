@@ -1,6 +1,6 @@
 {
   "name": "dsh-im-channels",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "type": "module",
   "packageManager": "pnpm@11.28.5",
   "engines": {
@@ -23,6 +23,7 @@
     "@deepseek-ai/dsh-storage-domain": "0.3.0-rc.1",
     "@deepseek-ai/schemastery": "3.20.0",
     "@wechatbot/wechatbot": "2.4.0",
+    "p-limit": "7.2.0",
     "zod": "^4.6.6"
   },
   "peerDependencies": {
