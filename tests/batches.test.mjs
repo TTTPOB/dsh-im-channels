@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { createConnectorPolicy } from '../src/connector-policy.js'
 import assert from 'node:assert/strict'
 import { h } from '@deepseek-ai/satori-element'
 import { createBatches } from '../src/chat-router/batches.js'
@@ -8,9 +9,10 @@ async function fixture(t) {
   const rows = new Map(), deliveries = [], admitted = new Set()
   const source = { id: 'im-connector:src', users: ['a', 'b'], chats: ['group'], bot: 'telegram:42', writable: true }
   const record = { key: 'key', sessionId: 'session' }
-  const chat = { bot: source.bot, key: 'telegram:42|group', ref: { id: 'group' } }
+  const chat = { source: source.id, bot: source.bot, key: 'telegram:42|group', ref: { id: 'group' } }
   let close, batches
   const ctx = {
+    get(name) { if (name === 'imConnectorPolicy') return connectorPolicy },
     effect(fn) { close = fn() }, on() {}, logger: { warn() {} },
     storageDomain: { open: async () => ({ close() {}, table: () => ({ entries: () => rows.entries(), put: (k,v) => rows.set(k,v) }) }) },
     im: { sources: { get: () => source }, sessions: {
@@ -18,7 +20,12 @@ async function fixture(t) {
       async deliver(_, input) { deliveries.push(input); admitted.add(input.id) },
     } },
   }
-  async function restart() { await close?.(); batches = await createBatches(ctx, undefined, { attachmentMode: 'inline', attachmentConcurrency: 1 }) }
+  const connectorPolicy = createConnectorPolicy(ctx)
+  async function restart() {
+    await close?.()
+    batches = await createBatches(ctx, undefined, { attachmentMode: 'inline', attachmentConcurrency: 1,
+      defaults: [{ platform: source.bot.split(':')[0], sourcePrefix: 'im-connector:', service: 'imConnectorPolicy' }] })
+  }
   await restart()
   t.after(() => close())
   async function send(seq, sender = 'a', photo = false) {

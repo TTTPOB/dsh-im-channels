@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { accessError } from '../access.js'
+import { admitMessage, allowed } from './policy.js'
 
 const expired = '菜单已失效，请重新发送 /model 或 /effort。'
 const failed = '无法读取或应用模型选项，请重新打开菜单。'
@@ -24,12 +24,12 @@ function screen(menu) {
   return { text: title + (pages > 1 ? ` · ${page + 1}/${pages}` : ''), buttons: menu.actions }
 }
 
-function weixinText(view) {
+function numberedText(view) {
   if (!view.buttons.length) return view.text
   return [view.text, ...view.buttons.map(a => `${a.number}. ${a.label}`), '回复对应数字选择。'].join('\n')
 }
 
-export function createMenus(ctx, catalog, sendMenu, ttlMs) {
+export function createMenus(ctx, catalog, ttlMs) {
   const menus = new Map()
   const sessions = ctx.im.sessions
   function valid(menu) {
@@ -37,8 +37,8 @@ export function createMenus(ctx, catalog, sendMenu, ttlMs) {
     const source = ctx.im.sources.get(menu.sourceId)
     return menus.get(menu.key) === menu && Date.now() < menu.expires &&
       record?.sessionId === menu.record.sessionId && record.generation === menu.record.generation &&
-      source?.writable && source.bot === menu.chat.bot && !accessError(source, menu.platform) &&
-      source.users.includes(menu.sender) && (!source.chats?.length || source.chats.includes(menu.chat.ref.id))
+      source?.writable && source === menu.source && allowed(menu.message, source) &&
+      menu.binding.active() && menu.binding.policy.capabilities?.modelCommands === true
   }
 
   function finish(menu, text) {
@@ -49,8 +49,9 @@ export function createMenus(ctx, catalog, sendMenu, ttlMs) {
   async function commit(menu, selection) {
     if (!valid(menu)) return finish(menu, expired)
     const agent = await sessions.agent(menu.record.sessionId)
-    const guard = () => valid(menu) && (!menu.original || isDeepStrictEqual(menu.original, agent.model.current()))
-    if (!guard()) return finish(menu, expired)
+    const guard = async () => valid(menu) && await admitMessage(menu.binding, menu.message, 'intake') &&
+      valid(menu) && (!menu.original || isDeepStrictEqual(menu.original, agent.model.current()))
+    if (!await guard()) return finish(menu, expired)
     await catalog.selectModel(ctx, agent, selection, guard)
     return finish(menu, `已选择 ${selection.provider} / ${selection.model}` +
       (selection.reasoningEffort === undefined ? '' : ` · ${selection.reasoningEffort}`))
@@ -89,21 +90,22 @@ export function createMenus(ctx, catalog, sendMenu, ttlMs) {
 
   async function onClick({ bot, chatId, senderId, id, edit }) {
     const menu = menus.get(keyOf(bot.id, chatId, senderId))
-    if (!menu || !valid(menu)) return expired
+    if (!menu || !valid(menu) || !menu.buttons) return expired
+    if (!await admitMessage(menu.binding, menu.message, 'intake')) return expired
     const action = menu.actions?.find(a => a.id === id)
     if (!action) return expired
     return choose(menu, action, edit)
   }
 
-  async function handle(event, ensure) {
+  async function handle(event, ensure, binding) {
     const { message, source } = event
     const { chat, sender, command } = message
-    const platform = chat.bot.split(':', 1)[0]
+    const buttons = binding.transport.sendMenu
     const key = keyOf(chat.bot, chat.ref.id, sender.id)
-    const reply = view => event.reply(weixinText(view))
+    const reply = view => event.reply(numberedText(view))
     if (command?.name !== 'model' && command?.name !== 'effort') {
       const menu = menus.get(key)
-      if (!menu || platform !== 'weixin' || !valid(menu)) return false
+      if (!menu || buttons || source.id !== menu.sourceId || !valid(menu)) return false
       const children = message.content.children
       if (children.length !== 1 || children[0].type !== 'text') return false
       const action = menu.actions.find(a => String(a.number) === message.text.trim())
@@ -114,7 +116,7 @@ export function createMenus(ctx, catalog, sendMenu, ttlMs) {
     if (!source.writable) return true
     for (const [k, item] of menus) if (Date.now() >= item.expires) menus.delete(k)
     const record = await ensure()
-    const menu = { record, platform, key, chat, sender: sender.id, sourceId: source.id,
+    const menu = { record, buttons, binding, source, message, key, sourceId: source.id,
       stack: [], expires: Date.now() + ttlMs }
     menus.set(key, menu)
     let view
@@ -130,7 +132,7 @@ export function createMenus(ctx, catalog, sendMenu, ttlMs) {
         view = items.length ? screen(menu) : finish(menu, '暂无可用的提供方。')
       }
     } catch { view = finish(menu, failed) }
-    const result = platform === 'telegram' && view.buttons.length ? await sendMenu(event, view) : await reply(view)
+    const result = buttons && view.buttons.length ? await buttons(event, view) : await reply(view)
     if (result?.status === 'failed') menus.delete(key)
     return true
   }

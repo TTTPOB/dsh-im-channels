@@ -44,12 +44,14 @@
 
 ## 接入已有 DSH Web profile
 
-适用版本：Node 24.22.3、DSH IM 系列 0.3.0-rc.1。三个入口共用一个 ESM 包，平台可以单独启用。
+适用版本：Node 24.22.3、DSH IM 系列 0.3.0-rc.1。各入口共用一个 ESM 包，平台可以单独启用。
 
 1. 启用官方 `@deepseek-ai/dsh-im-bundle`，使用它提供的 HTTP、Satori、IM、Connector 和「机器人」页面。确认 profile 能解析 `@deepseek-ai/dsh-im-telegram-store@0.3.0-rc.1`（仅 Telegram 需要）、`@deepseek-ai/dsh-im-session-commands@0.3.0-rc.1` 以及 [插件声明的 peer](package.json)。在 profile 的依赖中加入 `dsh-im-channels` 的版本化 tgz。
 2. 将 [配置示例](examples/cordis.patch.yml) 放在官方 IM 补丁后。填入 Host 已注册的 `agentPreset`、`provider`、`model` 及工作目录 `cwd`。微信的 `storageDir` 指向服务账号可写的私有持久目录。只用 Telegram 时删去微信行；只用微信时删去 Telegram 和 Store 两行。
 3. 确认 `im-session-commands` 原行已禁用。`chat-router` 在同一插件内挂载官方命令，先检查聊天和发送者，再处理命令。Telegram 和微信的机器人表单中将 **Agent、模型、提供方和工作目录全部留空**，即省略 `access.dispatch`。这些值统一由路由提供；变更路由的会话配置会在下条普通消息到来时开启新会话。
 4. 需要回复的聊天应选择允许 `im_reply` 的 Agent 预设。图片和文件按需开放 `im_read_image`、`im_read_file`、`im_send_file`。可用路由的 `restrict.allow` / `restrict.deny` 收窄工具集。会话隔离只分开聊天历史；所有聊天共享配置的文件工作目录和该预设授予的能力。
+
+**升级已有配置：** 如果使用 Telegram 或微信的默认准入和菜单，请在 `im-chat-router` 前加入示例中的 `dsh-im-channels/connector-policy` 行，并复制路由的 `defaults` 列表。该插件注册 `imConnectorPolicy` 服务。已绑定但缺少服务时，路由会在收件时记录服务不可用的警告并忽略消息。没有配置绑定且不在任何策略作用域内的来源会交给其他路由，本插件不执行它的命令。只使用其他策略服务时不必安装该插件。
 
 ## Telegram
 
@@ -75,31 +77,58 @@
 
 微信的 `storageDir` 含游标、回复令牌和媒体引用。逐消息记录会随使用增长，按账号管理磁盘和备份。移除机器人后，先确认不再需要引用旧附件，再清理对应状态。
 
-## 通过 Cordis 服务接管平台的即时聊天
+## 按机器人和来源选择策略
 
-在 `chat-router` 的 `config` 下添加 `policies`，和 `routes` 同级。每条规则指定机器人 ID 中冒号前的平台名、完整的 IM `source.id` 和提供策略的 Cordis 服务名。例如：
+平台适配器负责收发、附件、按钮或数字菜单。准入、命令和投递内容由 Cordis 策略服务决定。[配置示例](examples/cordis.patch.yml) 的 `defaults` 按 `platform` 和 `sourcePrefix` 顺序匹配动态来源，首个命中项生效。没有配置就没有隐式绑定。示例中 Telegram 和微信的 Connector 来源、Telegram 只读频道使用 `imConnectorPolicy`，它要求发送者名单（Telegram 还要求聊天名单），只读频道按专用来源校验。其他平台也能绑定这个服务。
+
+在 `chat-router` 的 `config` 下添加 `policies`，与 `routes` 同级。以下两个机器人共用一个平台，分别使用不同的策略服务：
 
 ```yaml
 policies:
   - platform: example
-    source: example-inbox:team
+    bot: example:one
+    source: example-inbox:one
+    service: imConnectorPolicy
+  - platform: example
+    bot: example:two
+    source: example-inbox:two
     service: teamPolicy
 ```
 
-只要配置了某个平台，该平台就仅接受精确匹配的来源。未匹配、机器人自己的消息、带 `dispatch` 的来源和缺少服务的入站消息均忽略，不转交其他路由。每个平台与来源组合只能出现一次，平台上的聊天只能用 `immediate`，配置 `async` 会导致插件加载失败。未配置策略的平台保持原有行为。
+`platform` 是机器人 ID 中冒号前的部分。`bot` 是完整的 Satori ID，省略时匹配整个平台。`source` 必须精确匹配完整的 IM `source.id`；同一来源优先使用精确 `bot` 规则，同一平台、机器人和来源组合不能重复。`service` 直接按 Cordis 服务名解析，没有保留名。
 
-服务提供以下异步方法：
+规则覆盖的机器人仅接受匹配的来源，未被覆盖的机器人仍按 `defaults` 处理。范围内来源不匹配、机器人自己的消息、带 `dispatch` 的来源或服务缺失时，消息不会转交其他路由。
 
-1. `admit({ message, source, phase })`：只有返回 `true` 才放行。`intake` 阶段逐条判断入站消息，是否要求 `message.addressed` 由服务决定。路由在入站和投递前都检查当前来源的 `users` 和 `chats`，缺省或空名单不限制对应项。需要接收未唤醒消息时，IM 来源也须设置 `store: all`。
-2. `command(event)`：每条放行消息都先交给它，包括普通文本。返回 `true` 表示已处理；返回 `false` 时，仅 `/new` 和 `/stop` 可交给内置命令，其余已解析命令忽略。普通消息按来源、聊天和发送者分别合批，同一聊天共享 `conversation` 会话。
-3. 投递前以 `phase: 'flush'` 逐条调用 `admit`，任一条拒绝就丢弃整批。随后调用 `beforeDeliver({ sessionId, id, messageId, content, source })`。`id` 是首条消息的 `key`，`messageId` 是 DSH 收件箱中的消息 ID，`content` 是原始 IM 消息数组。无返回值时使用默认格式；返回 `{ content }` 时提供完整的 DSH `UserMessage` 正文数组，最后一条原消息仍作为回复的 `trigger`。自定义正文不会自动附加默认说明、附件路径或内联图片。自行处理附件时可设 `attachmentMode: inline` 避免预先落盘。该设置对整个路由生效，混用时也会改变 Telegram 和微信即时聊天的附件处理方式。
-4. 可选的 `afterDeliver` 仅在成功投递后调用，参数与 `beforeDeliver` 相同，仍含原始 IM 消息。服务应按 `messageId` 幂等处理，入站命令可按 `message.key` 去重。
+### 策略服务接口
 
-`beforeDeliver` 抛错时本次不投递。普通异常会让该来源、聊天和发送者的后续批次等待重试；服务暂时不可用时，已排队的批次也会等待。`afterDeliver` 失败后，路由在 IM 去重记录有效期内只补调回调，不重新准入或投递。IM 已经持久化的投递意图由上游自行恢复，之后撤销准入不能阻止它完成投递。
+服务提供以下异步方法，适用于即时和异步投递：
 
+1. `admit({ message, source, phase, collecting })`：只有返回 `true` 才放行。`intake` 阶段逐条判断入站消息，是否要求 `message.addressed` 由服务决定。正在手动收集时 `collecting` 为 `true`。需要接收未唤醒消息时，来源也须设置 `store: all`。路由始终检查当前来源的非空 `users` 和 `chats` 名单。
+2. `command(event)`：每条放行消息都先交给它，包括普通文本。返回 `true` 表示已处理；返回 `false` 时再按权限处理内置命令、模型菜单和收集。未授权命令忽略。普通消息按聊天、来源和发送者分别合批，同一聊天的不同成员共享会话。同一异步聊天按发送者和来源各自保序，一个来源离线不会阻止其他来源投递。
+3. `beforeDeliver({ sessionId, id, messageId, content, source })`：在投递前调用。路由先用 `phase: 'flush'` 逐条复核，仅剔除被拒绝的消息，全被拒绝时不投递。异步准备和采集前也会复核。`id` 始终是原批首条消息的 `key`，即使该条已经撤回；`messageId` 为 DSH 收件箱消息 ID。`content` 是复核通过的原始 IM 消息数组。
+4. 可选的 `afterDeliver` 仅在成功投递后调用，参数与 `beforeDeliver` 相同。服务应按 `messageId` 幂等处理，入站命令可按 `message.key` 去重。重试时可能又有消息撤回，异步投递也可能按重写后的实际字节数拆批。同一 `messageId` 的 `beforeDeliver` 因此可能收到不同的有效消息数组；应更新待确认内容，不要复用首次结果。以 `afterDeliver` 为投递成功的依据。
+
+`beforeDeliver` 无返回值时使用默认格式；返回 `{ content }` 时提供完整的 DSH `UserMessage` 正文数组，最后一条有效原消息仍作为回复的 `trigger`。自定义正文不会自动附加默认说明、附件路径、采集清单或内联图片。自行处理附件时可设 `attachmentMode: inline` 避免即时聊天预先落盘。该设置对整个路由生效，也会改变其他平台即时聊天的附件处理方式。
+
+`beforeDeliver` 抛错时本次不投递。异常会阻塞该队列后续批次，直到重试成功；服务暂时不可用时，已排队批次也会等待。`afterDeliver` 失败后，路由在 IM 去重记录有效期内只补调回调，不重新准入或投递。IM 已持久化的投递意图由上游自行恢复，之后撤销准入不能阻止它完成投递。
+
+### 可选权限
+
+服务的 `capabilities` 对象控制内置行为。未声明时只允许即时聊天和 `/new`、`/stop`。
+
+| 字段 | 含义 |
+| --- | --- |
+| `commands` | 允许的内置命令名数组，不带 `/`。可选 `new`、`stop`、`clear`、`status`、`help`、`compact`，`[]` 关闭全部内置命令。 |
+| `modelCommands` | `true` 时允许即时聊天的 `/model` 和 `/effort`，仍受路由全局开关约束。 |
+| `collect` | `true` 时允许即时聊天的 `/collect`、`/done` 和 `/cancel`。 |
+| `async` | `true` 时允许配置为 `async` 的聊天接收消息；未授权时忽略，不降级为即时聊天。 |
+| `asyncCommandsAsText` | `true` 时异步聊天将服务未消费的斜杠命令作为正文。 |
+| `notify` | `true` 时允许参与路由明确配置的私聊通知，发送方和目标来源均须授权。 |
+
+`imConnectorPolicy` 开放上述权限和所有内置命令。模型菜单的数字回复须来自原来源，按钮提交时重新校验准入。
 ## 按聊天设置异步处理
 
-在 `chat-router` 的 `config` 下添加 `routes`。每个账号和聊天组合只能配置一次。以下示例适用于[已准入的 Telegram 频道](#接收只读频道的新帖)。最后一条新帖到达一小时后处理整批，其他聊天保留即时模式。
+在 `chat-router` 的 `config` 下添加 `routes`。每个账号和聊天组合只能配置一次。以下示例适用于[已准入的 Telegram 频道](#接收只读频道的新帖)。同一来源和发送者的最后一条新帖到达一小时后处理该批，其他聊天保留即时模式。
 
 ```yaml
 routes:
@@ -112,9 +141,9 @@ routes:
     notifyChatId: '101'
 ```
 
-- `bot` 使用完整账号 ID，`chat` 使用平台聊天 ID。Telegram 和微信都沿用原有准入规则。`mode: immediate` 使用即时处理，`mode: async` 必须指定 `debounceMs`，收到的命令也作为正文。两种模式均可指定已安装的 `agentPreset` 来选择工具集，或用 `writable: false` 禁止向该聊天发送消息。
+- `bot` 使用完整账号 ID，`chat` 使用平台聊天 ID。Telegram 和微信都沿用原有准入规则。`mode: immediate` 使用即时处理，`mode: async` 必须指定 `debounceMs`，默认的 `imConnectorPolicy` 将收到的命令作为正文。两种模式均可指定已安装的 `agentPreset` 来选择工具集，或用 `writable: false` 禁止向该聊天发送消息。
 - 异步路由先持久化消息，再将附件保存到工作区并启动可选的 `capture`。静默期内每条新消息都会重新计时，没有最长合并时限。静默期结束后，新消息进入下一批，即使上一批还在等待采集完成或会话空闲。超过 IM 单次投递字节上限的多条记录按顺序分批。重启或更换预设会继续处理待办。停用路由前先等队列清空；移除异步配置会暂停剩余待办。
-- `notifyChatId` 可选，仅限同一 Telegram Bot 下同时列入 `users` 和 `chats` 的另一私聊。只有工作区授权的任务明确要求通知时，助手才可调用 `im_notify({text})`。该工具固定收件人，不绑定私聊历史。
+- `notifyChatId` 可选，仅限同一 Telegram Bot 下同时列入 `users` 和 `chats` 的另一可写私聊。目标须唯一，来源和目标策略都须授权 `notify`。只有工作区授权的任务明确要求通知时，助手才可调用 `im_notify({text})`。该工具固定收件人，不绑定私聊历史。
 
 ### 接入采集程序
 

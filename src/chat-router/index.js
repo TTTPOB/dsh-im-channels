@@ -4,14 +4,11 @@ import { createAttachmentDelivery } from './attachments.js'
 import { compositionFor, ensureRoute, installNotifications, policySchema, routesOf, routeSchema } from './routes.js'
 import z from '@deepseek-ai/schemastery'
 import * as commands from '@deepseek-ai/dsh-im-session-commands'
-import { accessError } from '../access.js'
 import * as catalog from './catalog.js'
 import { createMenus } from './menu.js'
-import { installCallbacks, sendMenu } from '../telegram/menu.js'
-
-import { inboxId, matchesInbox } from '../telegram/inbox.js'
-import { installCommands, withHelp } from '../telegram/commands.js'
-import { admitMessage, policyFor, policyService } from './policy.js'
+import { installTransports } from '../transports.js'
+import { builtins, collections, models, sessionCommands } from './commands.js'
+import { admitMessage, createPolicies } from './policy.js'
 import { createBatches } from './batches.js'
 import { timingSchema } from './timing.js'
 import { installWorkspace } from './workspace.js'
@@ -21,6 +18,9 @@ export const inject = [...commands.inject, 'satori', 'llm', 'sessionProjections'
 export const Config = z.object({
   routes: z.array(routeSchema).default([]),
   policies: z.array(policySchema).default([]),
+  defaults: z.array(z.object({
+    platform: z.string().required(), sourcePrefix: z.string().required(), service: z.string().required(),
+  })).default([]),
   captureConcurrency: z.natural().min(1).max(16).default(3),
   commandLanguages: z.array(z.string()).default(['zh', 'en']),
   attachmentMode: z.union([z.const('workspace'), z.const('inline')]).default('workspace'),
@@ -59,8 +59,7 @@ export async function apply(ctx, config) {
   }
 
   installWorkspace(ctx, name)
-  installCommands(ctx, config)
-  installNotifications(ctx, routes)
+  installNotifications(ctx, routes, config)
   ctx.on('im/before-send', async (draft, next) => {
     if (routes.get(draft.chat)?.writable !== false) return next()
     draft.drop = 'This IM route is read-only.'
@@ -71,62 +70,62 @@ export async function apply(ctx, config) {
     ? await createAsyncQueue(ctx, config, routes, attachments) : undefined
   const batches = await createBatches(ctx, config.batching, config, attachments, routes, enqueue)
   ctx.effect(() => () => controller.abort())
-  const menus = config.modelCommands ? createMenus(ctx, catalog, sendMenu, config.menuTimeoutMs) : undefined
-  if (menus) installCallbacks(ctx, menus.onClick)
+  const resolve = createPolicies(ctx, config)
+  const menus = config.modelCommands ? createMenus(ctx, catalog, config.menuTimeoutMs) : undefined
+  function permissions(binding) {
+    return { commands: binding.commands, modelCommands: !!menus && binding.caps.modelCommands === true,
+      collect: binding.caps.collect === true }
+  }
+  installTransports(ctx, config, menus?.onClick, (bot, source) => {
+    const binding = resolve(bot, source)
+    if (binding?.policy) return permissions(binding)
+  })
 
-  // Both listeners prepend. Install commands in this scope so the access check always runs first.
-  await commands.apply(ctx, commands.Config({ resettable: ['dispatcher', name] }))
+  const runCommand = await sessionCommands(ctx, name)
   ctx.on('im/message', async (event, next) => {
     const { message, source } = event
-    const { chat, sender } = message
-    const platform = chat.bot.split(':', 1)[0]
+    const { chat, command } = message
+    const binding = resolve(chat.bot, source)
+    if (binding === undefined) return next()
+    const ignored = { kind: 'ignored' }, handled = { kind: 'handled', by: name }
+    if (!binding?.policy) {
+      if (binding) ctx.logger.warn('IM policy service %s unavailable; check plugin registration and source bindings', binding.service)
+      return ignored
+    }
     const route = routes.get(chat.key)
-    const managed = config.policies.some(p => p.platform === platform)
-    const inbox = !managed && source.id.startsWith('telegram-inbox:')
-    if (managed) {
-      const policy = policyService(ctx, policyFor(config.policies, message, source))
-      if (!policy || !await admitMessage(policy, message, source, 'intake')) return { kind: 'ignored' }
-      const handled = await policy.command(event)
-      if (handled === true) return { kind: 'handled', by: name }
-      if (handled !== false) return { kind: 'ignored' }
-      if (message.command) {
-        if (!['new', 'stop'].includes(message.command.name) || route?.writable === false) return { kind: 'ignored' }
-        // Session commands delegate unaddressed input. Use the policy decision without altering stored history.
-        event.message = { ...message, addressed: true }
-        try { return await next() } finally { event.message = message }
+    const deferred = route?.mode === 'async'
+    if (deferred && binding.caps.async !== true) return ignored
+    const collecting = !deferred && binding.caps.collect === true && batches.collecting(message)
+    if (!await admitMessage(binding, message, 'intake', collecting) || !binding.active()) return ignored
+    const consumed = await binding.policy.command(event)
+    if (consumed === true) return handled
+    if (consumed !== false || !binding.active()) return ignored
+
+    const inbox = binding.transport.inbox?.(source, chat)
+    const literal = inbox || (deferred && binding.caps.asyncCommandsAsText === true)
+    const rights = permissions(binding)
+    if (command && !literal) {
+      if (route?.writable === false) return ignored
+      if (rights.commands.includes(command.name) && Object.hasOwn(builtins, command.name)) {
+        return runCommand(event, rights)
       }
-    } else if (inbox) {
-      if (sender.self || !matchesInbox(source, chat)) return { kind: 'ignored' }
-    } else {
-      if (!['telegram', 'weixin'].includes(platform) || !source.id.startsWith('im-connector:')) return next()
-      if (sender.self) return { kind: 'ignored' }
-      if (ctx.im.sources.get(inboxId(chat.key))) return { kind: 'ignored' }
-      // Access edits replace the source without restarting the adapter. Recheck queued messages too.
-      const reason = accessError(source, platform)
-      if (reason) return { kind: 'ignored', reason }
-      if (!source.users.includes(sender.id) || (source.chats?.length && !source.chats.includes(chat.ref.id))) {
-        return { kind: 'ignored' }
-      }
-      if (!message.addressed && (message.command || !batches.collecting(message))) return { kind: 'ignored' }
-      if (route?.mode !== 'async') {
-        if (route?.writable === false && message.command) return { kind: 'ignored' }
-        const outcome = await withHelp(event, next, config.modelCommands)
-        if (outcome.kind === 'handled') return outcome
-      }
+      if (deferred) return ignored
+      const model = rights.modelCommands && Object.hasOwn(models, command.name)
+      const collection = rights.collect && Object.hasOwn(collections, command.name)
+      if (!model && !collection) return ignored
     }
 
-    const key = inbox ? inboxId(chat.key) : `conversation:${chat.key}`
+    const key = deferred ? `async:${chat.key}` : inbox ? source.id : `conversation:${chat.key}`
     const prior = sessions.deliveredTo(key, message.key)
-    if (prior !== undefined) return { kind: 'handled', by: name, sessions: [prior] }
-    if (route?.mode === 'async') {
+    if (prior !== undefined) return { ...handled, sessions: [prior] }
+    if (deferred) {
       await enqueue(message)
-      return { kind: 'handled', by: name }
+      return handled
     }
     const ensure = () => ensureRoute(ctx.im, key, compositionFor(config, route), chat.key, source.writable && route?.writable !== false)
-    if (!managed && !inbox && route?.writable !== false && menus && await menus.handle(event, ensure)) return { kind: 'handled', by: name }
-    if (!inbox && message.command && !['collect', 'cancel', 'done'].includes(message.command.name)) return { kind: 'ignored' }
+    if (!inbox && route?.writable !== false && rights.modelCommands && await menus.handle(event, ensure, binding)) return handled
     const record = await ensure()
-    await batches.accept(event, record, managed)
-    return { kind: 'handled', by: name, sessions: [record.sessionId] }
+    await batches.accept(event, record, inbox, rights.collect)
+    return { ...handled, sessions: [record.sessionId] }
   }, { prepend: true })
 }

@@ -27,7 +27,7 @@ export async function validateSelection({ llm }, { provider, model, reasoningEff
 export async function selectModel(ctx, agent, { provider, model, reasoningEffort }, guard = () => true) {
   if (!await ctx.llm.isModelInCatalog(provider, model)) throw new Error('Model no longer available.')
   const selected = await validateSelection(ctx, { provider, model, reasoningEffort })
-  if (!guard()) throw new Error('Model selection expired.')
+  if (!await guard()) throw new Error('Model selection expired.')
   agent.model.select(selected)
   return selected
 }

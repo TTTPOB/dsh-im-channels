@@ -1,6 +1,8 @@
 - id: im-session-commands
   disabled: true
 - insert:
+    - id: im-connector-policy
+      name: dsh-im-channels/connector-policy
     - id: im-chat-router
       name: dsh-im-channels/chat-router
       config:
@@ -8,6 +10,10 @@
         provider: '<PROVIDER>'
         model: '<MODEL>'
         cwd: /srv/im/workspace
+        defaults:
+          - { platform: telegram, sourcePrefix: 'im-connector:', service: imConnectorPolicy }
+          - { platform: telegram, sourcePrefix: 'telegram-inbox:', service: imConnectorPolicy }
+          - { platform: weixin, sourcePrefix: 'im-connector:', service: imConnectorPolicy }
     - id: im-telegram-store
       name: '@deepseek-ai/dsh-im-telegram-store'
     - id: im-connector-telegram

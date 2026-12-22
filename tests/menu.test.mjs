@@ -29,18 +29,22 @@ function fixture() {
   let view
   const published = []
   const save = async next => { view = next; published.push(next); return { status: source.result } }
-  const menus = createMenus(ctx, catalog, async (_, next) => save(next), 60000)
+  const binding = {
+    source, active: () => true, transport: { sendMenu: (_, next) => save(next) },
+    policy: { capabilities: { modelCommands: true }, async admit() { return true } },
+  }
+  const menus = createMenus(ctx, catalog, 60000)
   const bot = { id }
   const sender = { id: 'a' }
   const chat = { bot: id, ref: { id: '42' } }
   const handle = (text, media = false) => menus.handle({ source, bot, reply: save, message: {
     sender, chat, text, command: text.startsWith('/') ? { name: text.slice(1) } : undefined,
     content: { children: [{ type: 'text' }, ...(media ? [{ type: 'img' }] : [])] },
-  } }, async () => active)
+  } }, async () => active, binding)
   const click = (number, options = {}) => menus.onClick({ bot, chatId: chat.ref.id, senderId: sender.id,
     id: view?.buttons?.find(b => b.number === number)?.id, edit: save, ...options })
   return { handle, click, selected, published, ctx, source, sender, chat, view: () => view,
-    weixin() { source.bot = chat.bot = bot.id = 'weixin:99' },
+    weixin() { source.bot = chat.bot = bot.id = 'weixin:99'; binding.transport = {} },
     reset() { active = { ...record, sessionId: 'new', generation: 1 } },
     change() { current = { provider: 'beta', model: 'same' } },
   }
