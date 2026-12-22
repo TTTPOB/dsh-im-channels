@@ -31,9 +31,10 @@ jobs:
           node --input-type=module <<'JS'
           import fs from 'node:fs'
           const pkg = JSON.parse(fs.readFileSync('package/package.json'))
-          for (const entry of Object.values(pkg.exports)) {
+          for (const [name, entry] of Object.entries(pkg.exports)) {
             const plugin = await import('./package/' + entry)
-            if (typeof plugin.apply !== 'function') throw Error(entry)
+            const required = name === './transports' ? 'registerTransport' : 'apply'
+            if (typeof plugin[required] !== 'function') throw Error(entry)
           }
           JS
       - if: startsWith(github.ref, 'refs/tags/v')
