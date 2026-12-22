@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { Context } from '@deepseek-ai/cordis'
+import { Context, Service } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include, { parseEntryYaml } from '@deepseek-ai/cordis-plugin-include'
 import { AgentModel, modelSelectionProjectionDefinition as projection } from '@deepseek-ai/dsh-agent'
@@ -15,6 +15,7 @@ const bots = [tg, 'weixin:first', 'weixin:second'].map(id => ({ id, selfId: id.s
 
 async function run(root, check, model = 'mock', overrides = {}, inboxChannelId) {
   const ctx = new Context()
+  const transports = overrides.policies ? [...bots, policyBot] : bots
   try {
     ctx.baseUrl = pathToFileURL(root).href + '/'
     for (const [key, value] of Object.entries({
@@ -27,7 +28,7 @@ async function run(root, check, model = 'mock', overrides = {}, inboxChannelId) 
       },
       sessionProjections: { getProjections: s => ({ values: { modelSelection: projection.wire.view(s.state) } }) },
       agents: { get() {} }, sessions: {}, sessionPersistence: { async stat() {} },
-      attachments: {}, commands: {}, credentials: { async modifyRecord() {} }, satori: { bots }, bots,
+      attachments: {}, commands: {}, credentials: { async modifyRecord() {} }, satori: { bots: transports }, bots: transports,
     })) ctx.provide(key, value)
     await ctx.plugin(Loader)
     ctx.loader.builtins.include = Include
@@ -66,9 +67,9 @@ async function run(root, check, model = 'mock', overrides = {}, inboxChannelId) 
       }
     }
     im.intake.release()
-    async function send(id, chat, sender = 'a', text = '@ExampleBot hello', bot = bots[0], media = [], name) {
+    async function send(id, chat, sender = 'a', text = '@ExampleBot hello', bot = bots[0], media = [], name, mentioned) {
       const message = { id, chat: { id: chat, ...(name && { name }), type: chat === 'group' || chat.startsWith('-') ? 'group' : 'direct' },
-        sender: { id: sender }, time: Date.now(), mentions: { self: text.startsWith('/') || text.startsWith('@ExampleBot'), users: [] },
+        sender: { id: sender }, time: Date.now(), mentions: { self: mentioned ?? (text.startsWith('/') || text.startsWith('@ExampleBot')), users: [] },
         content: h('message', h.text(text), ...media) }
       await im.intake.receive({ type: 'message', message, bot, event: { id } })
       await im.intake.idle()
@@ -509,4 +510,266 @@ test('Loader: chat isolation, command scope and durable restart', async t => {
     await send('13', 'a')
     assert.notEqual(deliveries[0].target, dm)
   }, 'other')
+})
+
+const policyBot = { id: 'example:bot', selfId: 'bot' }
+const policy = { platform: 'example', source: 'fixture:one', service: 'examplePolicy' }
+const source = { id: policy.source, bot: policyBot.id, writable: true }
+
+async function policyFixture(t) {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-policy-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  t.mock.property(process, 'env', {
+    TELEGRAM_API_ID: '123', TELEGRAM_API_HASH: 'test', TELEGRAM_BOT_TOKEN: `${bots[0].selfId}:test`,
+  })
+  return (check, policies = [policy]) => run(root, async fixture => {
+    const { ctx, im, send, deliver } = fixture
+    im.sessions.deliver = deliver
+    ctx.agents.withInitiator = (_, fn) => fn()
+    ctx.sessions.flush = async () => true
+    const turns = [], escaped = []
+    im.agentHost.open = async ({ sessionId }) => ({ session: {}, followup(message) {
+      turns.push({ sessionId, message, trigger: im.sessions.trigger(sessionId) })
+    } })
+    ctx.on('im/message', async ({ message }, next) => { escaped.push(message.key); return next() })
+    const receive = (id, text, sender = 'a') => send(id, 'group', sender, text, policyBot, [], undefined, false)
+    await check({ ...fixture, turns, escaped, receive })
+  }, 'mock', { policies, batching: { textMs: 150 } })
+}
+
+test('Loader: policy platforms never fall through on source mismatch, missing service, self or dispatch', async t => {
+  const boot = await policyFixture(t)
+  await boot(async ({ ctx, im, receive, escaped, replies, route }) => {
+    let remove = im.sources.provide(source)
+    await receive('missing', '/new')
+    const checks = []
+    ctx.provide(policy.service, {
+      async admit({ message }) { checks.push(message.key); return true },
+      async command() { return false }, async beforeDeliver() {},
+    })
+    // The IM intake normally filters self messages before the router sees them.
+    const original = im.history.get(`${policyBot.id}|missing`)
+    const message = { ...original, sender: { id: policyBot.selfId, self: true } }
+    const event = { message, source: im.sources.get(source.id), reply: () => assert.fail('self command executed') }
+    const result = await ctx.waterfall('im/message', event, () => assert.fail('self escaped'))
+    assert.equal(result.kind, 'ignored')
+    remove()
+    remove = im.sources.provide({ ...source, id: `${source.id}:extra` })
+    await receive('prefix', '/new')
+    await receive('plain', 'hello')
+    remove()
+    const { agentPreset, provider, model, cwd } = route
+    im.sources.provide({ ...source, dispatch: { agentPreset, provider, model, cwd } })
+    await receive('dispatch', '@ExampleBot hello')
+    assert.deepEqual(checks, [])
+    assert.deepEqual(escaped, [])
+    assert.deepEqual(replies, [])
+    assert.deepEqual(im.sessions.list(), [])
+  }, [policy, { ...policy, platform: 'other', source: `${source.id}:extra` }])
+})
+
+test('Loader: policy sees ordinary messages and commands before only /stop and /new can run', async t => {
+  const boot = await policyFixture(t)
+  await boot(async ({ ctx, im, receive, escaped, replies, turns }) => {
+    im.sources.provide(source)
+    const seen = [], stopped = []
+    ctx.provide(policy.service, {
+      async admit({ message }) { return message.sender.id !== 'denied' },
+      async command({ message, reply }) {
+        seen.push(message.text)
+        if (message.sender.id !== 'handled') return false
+        await reply('handled')
+        return true
+      },
+      async beforeDeliver() {},
+    })
+    await receive('start', 'not addressed')
+    await t.waitFor(() => assert.equal(turns.length, 1))
+    const { sessionId, message } = turns[0]
+    assert.match(message.content[0].text, /not addressed/)
+    im.agentHost.live = id => ({ status: 'running', cancel: () => stopped.push(id) })
+    await receive('deny', '/new', 'denied')
+    await receive('handled', '/new', 'handled')
+    const ignored = ['/help', '/clear', '/model', '/collect', '/unknown']
+    for (const text of ignored) await receive(text.slice(1), text)
+    assert.deepEqual(replies.map(r => r.text), ['handled'])
+    assert.equal(im.sessions.list()[0].sessionId, sessionId)
+    await receive('stop', '/stop')
+    assert.deepEqual(stopped, [sessionId])
+    await receive('reset', '/new')
+    assert.notEqual(im.sessions.list()[0].sessionId, sessionId)
+    assert.deepEqual(seen, ['not addressed', '/new', ...ignored, '/stop', '/new'])
+    assert.deepEqual(escaped, [])
+  })
+})
+
+test('Loader: policy batches by sender, rewrites one native followup and keeps its last trigger', async t => {
+  const boot = await policyFixture(t)
+  await boot(async ({ ctx, im, receive, turns, escaped }) => {
+    im.sources.provide(source)
+    const before = [], after = [], order = []
+    const replacement = [{ type: 'text', text: 'replacement' }]
+    await ctx.plugin(class Policy extends Service {
+      constructor(ctx) { super(ctx, policy.service) }
+      async admit({ message, phase }) { order.push([phase, message.text]); return true }
+      async command() { return false }
+      async beforeDeliver(event) {
+        before.push({ ...event, count: turns.length })
+        return { content: replacement }
+      }
+      async afterDeliver(event) { after.push({ ...event, count: turns.length }) }
+    })
+    await receive('one', 'first')
+    await receive('other', 'separate', 'b')
+    await receive('two', 'last')
+    await t.waitFor(() => assert.equal(after.length, 2))
+    assert.deepEqual(escaped, [])
+    assert.equal(turns.length, 2)
+    assert.equal(new Set(turns.map(turn => turn.sessionId)).size, 1)
+    assert.equal(turns[0].sessionId, im.sessions.get(`conversation:${policyBot.id}|group`).sessionId)
+    for (const [key, texts] of [['one', ['first', 'last']], ['other', ['separate']]]) {
+      const id = `${policyBot.id}|${key}`
+      const pre = before.find(e => e.id === id), post = after.find(e => e.id === id)
+      const index = turns.findIndex(turn => turn.trigger?.text === texts.at(-1))
+      assert.notEqual(index, -1, `No native followup quoting ${texts.at(-1)}`)
+      const { sessionId, message } = turns[index]
+      assert.deepEqual(message.content, replacement)
+      assert.ok(pre.count <= index && post.count > index)
+      for (const event of [pre, post]) {
+        assert.equal(event.sessionId, sessionId)
+        assert.equal(event.messageId, message.id)
+        assert.equal(event.source.id, source.id)
+        assert.deepEqual(event.content.map(m => m.text), texts)
+        assert.equal(event.content[0].key, id)
+      }
+      for (const text of texts) assert.deepEqual(order.filter(item => item[1] === text), [['intake', text], ['flush', text]])
+    }
+  })
+})
+
+test('Loader: revoking the second message at flush discards the whole policy batch', async t => {
+  const boot = await policyFixture(t)
+  await boot(async ({ ctx, im, receive, turns }) => {
+    im.sources.provide(source)
+    const checked = [], prepared = []
+    ctx.provide(policy.service, {
+      async admit({ message, phase }) {
+        if (phase === 'intake') return true
+        checked.push(message.text)
+        return message.text !== 'revoked'
+      },
+      async command() { return false },
+      async beforeDeliver({ content }) { prepared.push(content.map(m => m.text)) },
+    })
+    await receive('one', 'allowed')
+    await receive('two', 'revoked')
+    await t.waitFor(() => assert.deepEqual(checked, ['allowed', 'revoked']))
+    await receive('three', 'next batch')
+    await t.waitFor(() => assert.equal(turns.at(-1)?.trigger.text, 'next batch'))
+    assert.deepEqual(prepared, [['next batch']])
+    assert.equal(turns.length, 1)
+  })
+})
+
+test('Loader: policy retries preparation, delivery and acknowledgement without duplicate followup', async t => {
+  const boot = await policyFixture(t)
+  await boot(async ({ ctx, im, receive, turns, deliver, replies }) => {
+    im.sources.provide(source)
+    const events = []
+    ctx.provide(policy.service, {
+      async admit() { return true }, async command() { return false },
+      async beforeDeliver({ messageId }) {
+        events.push(['before', messageId])
+        if (events.length === 1) throw Object.assign(Error('prepare failed'), { permanent: true })
+      },
+      async afterDeliver({ messageId }) {
+        events.push(['after', messageId])
+        if (events.filter(([name]) => name === 'after').length === 1) throw Error('ack failed')
+      },
+    })
+    let attempts = 0
+    im.sessions.deliver = async (...args) => {
+      if (++attempts === 1) throw Error('delivery unavailable')
+      await deliver(...args)
+    }
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+    await receive('retry', 'retry me')
+    await t.waitFor(() => {
+      t.mock.timers.tick(60000)
+      assert.equal(events.filter(([name]) => name === 'after').length, 2)
+    })
+    assert.equal(turns.length, 1)
+    const id = turns[0].message.id
+    assert.deepEqual(events, ['before', 'before', 'before', 'after', 'after'].map(name => [name, id]))
+    assert.equal(attempts, 2)
+    assert.deepEqual(replies, [])
+  })
+})
+
+test('Loader: switching policy sources in one chat never mixes sender batches', async t => {
+  const boot = await policyFixture(t)
+  const second = { ...policy, source: 'fixture:two' }
+  await boot(async ({ ctx, im, receive, turns }) => {
+    const batches = []
+    ctx.provide(policy.service, {
+      async admit() { return true }, async command() { return false },
+      async beforeDeliver({ source, content }) { batches.push([source.id, content.map(m => m.text)]) },
+    })
+    const withdraw = im.sources.provide(source)
+    await receive('one', 'original')
+    withdraw()
+    im.sources.provide({ ...source, id: second.source })
+    await receive('two', 'changed')
+    im.sources.provide(source)
+    await t.waitFor(() => assert.equal(turns.length, 2))
+    assert.deepEqual(batches.sort(), [[source.id, ['original']], [second.source, ['changed']]])
+    assert.equal(turns[0].sessionId, turns[1].sessionId)
+  }, [policy, second])
+})
+
+test('Loader: a replacement source can revoke an already queued policy sender or chat', async t => {
+  const boot = await policyFixture(t)
+  await boot(async ({ ctx, im, receive, turns, send }) => {
+    const prepared = []
+    ctx.provide(policy.service, {
+      async admit() { return true }, async command() { return false },
+      async beforeDeliver({ content }) { prepared.push(content.map(m => m.text)) },
+    })
+    const withdraw = im.sources.provide(source)
+    await receive('one', 'revoked')
+    await send('other', 'other-chat', 'b', 'revoked chat', policyBot)
+    withdraw()
+    im.sources.provide({ ...source, users: ['b'], chats: ['group'] })
+    await receive('two', 'still allowed', 'b')
+    await t.waitFor(() => assert.equal(turns.at(-1)?.trigger.text, 'still allowed'))
+    assert.deepEqual(prepared, [['still allowed']])
+    assert.equal(turns.length, 1)
+  })
+})
+
+test('Loader: replacing the policy service during preparation invalidates its pending rewrite', async t => {
+  const boot = await policyFixture(t)
+  await boot(async ({ ctx, im, receive, turns }) => {
+    im.sources.provide(source)
+    class Policy extends Service {
+      constructor(ctx) { super(ctx, policy.service) }
+      async admit() { return true }
+      async command() { return false }
+      async beforeDeliver() { return { content: [{ type: 'text', text: 'current' }] } }
+    }
+    const previous = await ctx.plugin(class Previous extends Policy {
+      async beforeDeliver() {
+        await previous.dispose()
+        await ctx.plugin(Policy)
+        return { content: [{ type: 'text', text: 'stale' }] }
+      }
+    })
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+    await receive('refresh', 'refresh')
+    await t.waitFor(() => {
+      t.mock.timers.tick(60000)
+      assert.equal(turns.length, 1)
+    })
+    assert.equal(turns[0].message.content[0].text, 'current')
+  })
 })

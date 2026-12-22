@@ -157,6 +157,8 @@ test('capture is optional, receipt dedupes admission across restart and unauthor
   assert.throws(() => routesOf(make({ ...route, capture: './script' })))
   assert.throws(() => routesOf(make({ ...route, notifyChatId: '1' })))
   assert.throws(() => routesOf(Config({ ...base, routes: [route, route] })))
+  const policies = [{ platform: route.bot.split(':')[0], source: 'fixture:one', service: 'examplePolicy' }]
+  assert.throws(() => routesOf(Config({ ...base, routes: [route], policies })))
 })
 
 test('oversize batches split before admission and resume the remaining messages in order', async t => {

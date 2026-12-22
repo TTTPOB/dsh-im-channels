@@ -75,6 +75,28 @@
 
 微信的 `storageDir` 含游标、回复令牌和媒体引用。逐消息记录会随使用增长，按账号管理磁盘和备份。移除机器人后，先确认不再需要引用旧附件，再清理对应状态。
 
+## 通过 Cordis 服务接管平台的即时聊天
+
+在 `chat-router` 的 `config` 下添加 `policies`，和 `routes` 同级。每条规则指定机器人 ID 中冒号前的平台名、完整的 IM `source.id` 和提供策略的 Cordis 服务名。例如：
+
+```yaml
+policies:
+  - platform: example
+    source: example-inbox:team
+    service: teamPolicy
+```
+
+只要配置了某个平台，该平台就仅接受精确匹配的来源。未匹配、机器人自己的消息、带 `dispatch` 的来源和缺少服务的入站消息均忽略，不转交其他路由。每个平台与来源组合只能出现一次，平台上的聊天只能用 `immediate`，配置 `async` 会导致插件加载失败。未配置策略的平台保持原有行为。
+
+服务提供以下异步方法：
+
+1. `admit({ message, source, phase })`：只有返回 `true` 才放行。`intake` 阶段逐条判断入站消息，是否要求 `message.addressed` 由服务决定。路由在入站和投递前都检查当前来源的 `users` 和 `chats`，缺省或空名单不限制对应项。需要接收未唤醒消息时，IM 来源也须设置 `store: all`。
+2. `command(event)`：每条放行消息都先交给它，包括普通文本。返回 `true` 表示已处理；返回 `false` 时，仅 `/new` 和 `/stop` 可交给内置命令，其余已解析命令忽略。普通消息按来源、聊天和发送者分别合批，同一聊天共享 `conversation` 会话。
+3. 投递前以 `phase: 'flush'` 逐条调用 `admit`，任一条拒绝就丢弃整批。随后调用 `beforeDeliver({ sessionId, id, messageId, content, source })`。`id` 是首条消息的 `key`，`messageId` 是 DSH 收件箱中的消息 ID，`content` 是原始 IM 消息数组。无返回值时使用默认格式；返回 `{ content }` 时提供完整的 DSH `UserMessage` 正文数组，最后一条原消息仍作为回复的 `trigger`。自定义正文不会自动附加默认说明、附件路径或内联图片。自行处理附件时可设 `attachmentMode: inline` 避免预先落盘。该设置对整个路由生效，混用时也会改变 Telegram 和微信即时聊天的附件处理方式。
+4. 可选的 `afterDeliver` 仅在成功投递后调用，参数与 `beforeDeliver` 相同，仍含原始 IM 消息。服务应按 `messageId` 幂等处理，入站命令可按 `message.key` 去重。
+
+`beforeDeliver` 抛错时本次不投递。普通异常会让该来源、聊天和发送者的后续批次等待重试；服务暂时不可用时，已排队的批次也会等待。`afterDeliver` 失败后，路由在 IM 去重记录有效期内只补调回调，不重新准入或投递。IM 已经持久化的投递意图由上游自行恢复，之后撤销准入不能阻止它完成投递。
+
 ## 按聊天设置异步处理
 
 在 `chat-router` 的 `config` 下添加 `routes`。每个账号和聊天组合只能配置一次。以下示例适用于[已准入的 Telegram 频道](#接收只读频道的新帖)。最后一条新帖到达一小时后处理整批，其他聊天保留即时模式。

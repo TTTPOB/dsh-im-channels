@@ -6,6 +6,10 @@ import { h } from '@deepseek-ai/satori-element'
 import { accessError } from '../access.js'
 import { matchesInbox } from '../telegram/inbox.js'
 
+export const policySchema = z.object({
+  platform: z.string().required(), source: z.string().required(), service: z.string().required(),
+})
+
 export const routeSchema = z.object({
   bot: z.string().required(), chat: z.string().required(),
   mode: z.union(['immediate', 'async']).required(),
@@ -15,11 +19,20 @@ export const routeSchema = z.object({
 })
 
 export function routesOf(config) {
+  const platforms = new Map()
+  for (const { platform, source, service } of config.policies ?? []) {
+    if (!platform.trim() || platform.includes(':') || !source.trim() || !service.trim()) throw Error('Invalid IM policy')
+    if (!platforms.has(platform)) platforms.set(platform, new Set())
+    const sources = platforms.get(platform)
+    if (sources.has(source)) throw Error('Duplicate IM policy for platform and source')
+    sources.add(source)
+  }
   const map = new Map()
   for (const route of config.routes) {
     const key = `${route.bot}|${route.chat}`
     if (!route.bot.trim() || !route.chat.trim() || route.bot.includes('|') || map.has(key)) throw Error('Invalid or duplicate IM route')
     if (route.agentPreset !== undefined && !route.agentPreset.trim()) throw Error('Empty IM route preset')
+    if (route.mode === 'async' && platforms.has(route.bot.split(':', 1)[0])) throw Error('Async IM routes are not supported on policy platforms; use immediate delivery')
     if (route.mode === 'async' && route.debounceMs === undefined) throw Error('Async IM routes require debounceMs')
     if (route.mode !== 'async' && (route.capture !== undefined || route.debounceMs !== undefined)) throw Error('Capture and debounceMs require async delivery')
     if (route.capture !== undefined && !isAbsolute(route.capture)) throw Error('Capture requires an absolute executable path')
