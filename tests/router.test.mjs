@@ -680,7 +680,6 @@ for (const mode of ['immediate', 'async']) {
       await receive('first', 'withdrawn head')
       await receive('middle', 'kept')
       await receive('last', 'withdrawn tail')
-      if (mode === 'async') await t.waitFor(() => assert.equal(new Set(checks).size, 4))
       revoked = true
       await t.waitFor(() => assert.equal(after.length, 1))
       received.push(...turns)
@@ -971,31 +970,22 @@ test('Loader: async policy keeps sender and source batches separate and rewrites
   }, [policy, second], [asyncGroup])
 })
 
-test('Loader: async requires an explicit grant and rechecks admission after preparation', async t => {
+test('Loader: async needs an explicit grant and checks each admitted message only at intake and flush', async t => {
   const boot = await policyFixture(t)
   await boot(async ({ ctx, im, receive, turns, escaped }) => {
     im.sources.provide(source)
-    let revoked = false
-    const prepared = []
+    const checks = []
     const service = rewrite({}, {
-      async admit({ message, phase }) {
-        if (phase === 'flush') prepared.push(message.text)
-        return !(revoked && message.text === 'revoke')
-      },
+      async admit({ message, phase }) { checks.push([message.text, phase]); return true },
     })
     ctx.provide(policy.service, service)
     await receive('disabled', 'no grant')
     service.capabilities.async = true
-    await receive('one', 'revoke')
-    await t.waitFor(() => assert.ok(prepared.includes('revoke')))
-    revoked = true
-    await receive('two', 'allowed', 'b')
-    await t.waitFor(() => assert.equal(turns.at(-1)?.trigger?.text, 'allowed'))
+    await receive('enabled', 'allowed')
+    await t.waitFor(() => assert.equal(turns.length, 1))
     assert.deepEqual(escaped, [])
-    assert.equal(turns.length, 1)
     assert.equal(turns[0].message.content[0].text, 'allowed')
-    assert.ok(!prepared.includes('no grant'))
-    assert.ok(prepared.filter(text => text === 'revoke').length >= 2)
+    assert.deepEqual(checks, [['allowed', 'intake'], ['allowed', 'flush']])
   }, [policy], [asyncGroup])
 })
 

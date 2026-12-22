@@ -1,28 +1,23 @@
-import { inboxId, matchesInbox } from './telegram/inbox.js'
-import { installCallbacks, sendMenu } from './telegram/menu.js'
-import { installCommands } from './telegram/commands.js'
-import { accessError } from './access.js'
+const host = 'imChannelRouter'
+const empty = Object.freeze({})
 
-const transports = {
-  telegram: {
-    label: 'Telegram', sendMenu, installCallbacks, installCommands,
-    inboxKey: inboxId,
-    inbox: matchesInbox,
-    privateId: id => /^[1-9]\d*$/.test(id),
-    privateSource: (source, id) => source.id.startsWith('im-connector:') && source.writable && !accessError(source) &&
-      source.chats.includes(id) && source.users.includes(id),
-  },
-  weixin: { label: '微信' },
+// The transport service belongs to the platform. Interactive listeners require both plugins.
+export function registerTransport(ctx, platform, capabilities) {
+  if (!platform.trim() || platform.includes(':')) throw Error('Expected an IM platform name, not a bot ID')
+  const buttons = capabilities.installCallbacks && capabilities.sendMenu
+  ctx.provide(`imTransport:${platform}`, { ...capabilities, sendMenu: buttons })
+  if (!capabilities.installCommands && !buttons) return
+  ctx.inject([host, 'im', 'satori'], scope => {
+    const { config, onClick, permissionsFor } = scope.get(host)
+    capabilities.installCommands?.(scope, config, permissionsFor)
+    if (buttons && onClick) capabilities.installCallbacks(scope, onClick)
+  })
 }
 
-export function transportFor(bot) {
-  const platform = bot.split(':', 1)[0]
-  return Object.hasOwn(transports, platform) ? transports[platform] : { label: platform }
+export function transportFor(ctx, bot) {
+  return ctx.get(`imTransport:${bot.split(':', 1)[0]}`) ?? empty
 }
 
 export function installTransports(ctx, config, onClick, permissionsFor) {
-  for (const transport of Object.values(transports)) {
-    transport.installCommands?.(ctx, config, permissionsFor)
-    if (onClick) transport.installCallbacks?.(ctx, onClick)
-  }
+  ctx.provide(host, { config: { commandLanguages: config.commandLanguages }, onClick, permissionsFor })
 }

@@ -49,9 +49,8 @@ export function createMenus(ctx, catalog, ttlMs) {
   async function commit(menu, selection) {
     if (!valid(menu)) return finish(menu, expired)
     const agent = await sessions.agent(menu.record.sessionId)
-    const guard = async () => valid(menu) && await admitMessage(menu.binding, menu.message, 'intake') &&
-      valid(menu) && (!menu.original || isDeepStrictEqual(menu.original, agent.model.current()))
-    if (!await guard()) return finish(menu, expired)
+    const guard = () => valid(menu) && (!menu.original || isDeepStrictEqual(menu.original, agent.model.current()))
+    if (!guard()) return finish(menu, expired)
     await catalog.selectModel(ctx, agent, selection, guard)
     return finish(menu, `已选择 ${selection.provider} / ${selection.model}` +
       (selection.reasoningEffort === undefined ? '' : ` · ${selection.reasoningEffort}`))
@@ -91,9 +90,8 @@ export function createMenus(ctx, catalog, ttlMs) {
   async function onClick({ bot, chatId, senderId, id, edit }) {
     const menu = menus.get(keyOf(bot.id, chatId, senderId))
     if (!menu || !valid(menu) || !menu.buttons) return expired
-    if (!await admitMessage(menu.binding, menu.message, 'intake')) return expired
     const action = menu.actions?.find(a => a.id === id)
-    if (!action) return expired
+    if (!action || !await admitMessage(menu.binding, menu.message, 'intake')) return expired
     return choose(menu, action, edit)
   }
 

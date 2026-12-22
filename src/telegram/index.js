@@ -1,9 +1,12 @@
 import TelegramBot, { accountId } from '@deepseek-ai/cordis-plugin-im-adapter-telegram'
 import z from '@deepseek-ai/schemastery'
 import { enableLocalUploads } from '../local-files.js'
-import { assertAccess } from '../access.js'
+import { accessError, assertAccess } from '../access.js'
+import { registerTransport } from '../transports.js'
+import { installCommands } from './commands.js'
+import { installCallbacks, sendMenu } from './menu.js'
 import { captureIngest } from './forward.js'
-import { inboxId, installInbox } from './inbox.js'
+import { assertInboxChannel, inboxId, installInbox, matchesInbox } from './inbox.js'
 
 export const name = 'im-connector-telegram'
 export const inject = ['imConnector', 'telegram-store']
@@ -100,13 +103,21 @@ function adapterConfig(bot, _options, secret) {
 
 export async function apply(ctx, { bot }) {
   enableLocalUploads(ctx)
+  if (bot?.inboxChannelId !== undefined) assertInboxChannel(bot.inboxChannelId, bot.chats)
+  registerTransport(ctx, 'telegram', {
+    label: 'Telegram', sendMenu, installCallbacks, installCommands,
+    inboxKey: inboxId, inbox: matchesInbox,
+    privateId: id => /^[1-9]\d*$/.test(id),
+    privateSource: (source, id) => source.id.startsWith('im-connector:') && source.writable && !accessError(source) &&
+      source.chats.includes(id) && source.users.includes(id),
+  })
   const connector = ctx.imConnector
   let create
   if (bot) {
     const id = satoriId(bot.appId)
     const access = { users: bot.users, chats: bot.chats, writable: true }
     assertAccess(access)
-    if (bot.inboxChannelId !== undefined) installInbox(ctx, id, bot.inboxChannelId, access.chats)
+    if (bot.inboxChannelId !== undefined) installInbox(ctx, id, bot.inboxChannelId)
     const existing = connector.list().find(item => item.satoriId === id)
     if (existing) {
       // Apply grants before restoring the adapter. Preserve the operator's enabled switch.

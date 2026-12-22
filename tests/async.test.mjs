@@ -165,26 +165,8 @@ test('capture is optional, receipt dedupes admission across restart and unauthor
   assert.equal(f.calls.length, 1)
   assert.match(f.calls[0].data.content[0].text, /"captureStatus":"disabled"/)
   assert.throws(() => routesOf(make({ ...route, capture: './script' })))
-  assert.throws(() => routesOf(make({ ...route, notifyChatId: '1' })))
+  assert.throws(() => routesOf(make({ ...route, notifyChatId: route.chat })))
   assert.throws(() => routesOf(Config({ ...base, routes: [route, route] })))
-})
-
-test('async policy checks admission before staging media or launching capture and again before delivery', async t => {
-  const captures = []
-  let revoked = false
-  const policy = {
-    capabilities: { async: true },
-    async admit({ message }) { return message.seq !== 1 && !revoked },
-    async command() { return false }, async beforeDeliver() {},
-  }
-  const f = await fixture(t, async (_, input) => { captures.push(input.id); return '/manifest' }, route, false, policy)
-  await f.send(1, true)
-  await f.send(2, true)
-  assert.deepEqual(f.prepared, [2])
-  assert.deepEqual(captures, ['m2'])
-  revoked = true
-  await f.tick(hour)
-  assert.deepEqual(f.calls, [])
 })
 
 for (const admitted of [false, true]) {
@@ -301,8 +283,11 @@ test('notification exposes no private history, fixes the destination and recheck
   assert.equal(notification({ session: { id: 'other' } }), undefined)
   assert.equal(notification(agent), undefined)
   permissions[0].capabilities.notify = true
-  assert.equal(notification(agent), undefined)
   permissions[1].capabilities.notify = true
+  assert.equal(notification(agent), undefined)
+  ctx.provide('telegram-store', {})
+  ctx.provide('imConnector', { registerPlatform: () => () => {} })
+  const telegram = await ctx.plugin(await import('dsh-im-channels/telegram'))
   const tool = notification(agent)
   assert.ok(tool)
   const notify = () => tool.execute({ text: 'done' }, { agent, callId: 'test' })
@@ -332,5 +317,16 @@ test('notification exposes no private history, fixes the destination and recheck
   assert.equal((await notify()).status, 'denied')
   assert.equal(notification(agent), undefined)
   assert.deepEqual(record.bindings, [home])
+  source.users = ['12']
+  await telegram.dispose()
+  assert.equal(notification(agent), undefined)
+  assert.equal((await notify()).status, 'denied')
+  const { registerTransport } = await import('dsh-im-channels/transports')
+  for (const capabilities of [{ privateId: () => true }, { privateSource: candidate => candidate.id === source.id }]) {
+    const partial = await ctx.plugin(scope => registerTransport(scope, 'telegram', capabilities))
+    assert.equal(notification(agent), undefined)
+    assert.equal((await notify()).status, 'denied')
+    await partial.dispose()
+  }
   assert.equal(sent.length, 1)
 })

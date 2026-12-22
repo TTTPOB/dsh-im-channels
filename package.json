@@ -13,6 +13,7 @@
   "exports": {
     "./chat-router": "./src/chat-router/index.js",
     "./connector-policy": "./src/connector-policy.js",
+    "./transports": "./src/transports.js",
     "./telegram": "./src/telegram/index.js",
     "./weixin": "./src/weixin/index.js"
   },

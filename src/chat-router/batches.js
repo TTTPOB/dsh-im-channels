@@ -1,7 +1,7 @@
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
 import { z } from 'zod'
 import { h } from '@deepseek-ai/satori-element'
-import { admitMessage, createPolicies, deliverBatch } from './policy.js'
+import { createPolicies, deliverBatch } from './policy.js'
 import { advance } from './timing.js'
 import { createAttachmentDelivery } from './attachments.js'
 
@@ -84,7 +84,7 @@ export async function createBatches(ctx, config, options, sharedAttachments, rou
         if (binding.caps.async === true) {
           for (const m of content) {
             if (row.approvedKeys && !row.approvedKeys.includes(m.key)) continue
-            if (await admitMessage(binding, m, 'flush') && !sessions.deliveredTo(record.key, m.key)) await enqueue(m)
+            if (!sessions.deliveredTo(record.key, m.key)) await enqueue(m)
           }
         }
       } else if (!inbox || (record.key === source.id && record.bindings.length === 1 &&

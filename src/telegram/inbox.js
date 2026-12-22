@@ -9,11 +9,14 @@ export function matchesInbox(source, chat) {
     source.writable === false && !source.dispatch
 }
 
-export function installInbox(ctx, bot, channel, chats) {
+export function assertInboxChannel(channel, chats) {
   // mtcute exposes a marked peer id, not the bare channel number in a t.me/c link.
   if (!/^-100\d{10}$/.test(channel) || Number(channel) >= -1000000000000 || chats.includes(channel)) {
     throw new Error('Use a marked Telegram channel ID outside the interactive chat list.')
   }
+}
+
+export function installInbox(ctx, bot, channel) {
   const key = `${bot}|${channel}`
   ctx.inject(['im'], scope => {
     // Channel authors can be anonymous. Only this exact bot and peer admit posts without a sender list.

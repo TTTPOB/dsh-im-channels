@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import test from 'node:test'
 import TelegramBot from '@deepseek-ai/cordis-plugin-im-adapter-telegram'
-import { apply } from '../src/telegram/index.js'
+import { Context } from '@deepseek-ai/cordis'
+import * as telegram from 'dsh-im-channels/telegram'
 
 const requireAdapter = createRequire(import.meta.resolve('@deepseek-ai/cordis-plugin-im-adapter-telegram'))
 const { Message } = requireAdapter('@mtcute/core')
@@ -25,10 +26,11 @@ function emitter() {
 // Keep the adapter's real connect, subscription queue, decoding and receive paths offline.
 async function mount(t) {
   let Adapter
-  await apply({
-    on() {}, effect: fn => fn(),
-    imConnector: { registerPlatform(platform) { Adapter = platform.adapter } },
-  }, {})
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  ctx.provide('telegram-store', {})
+  ctx.provide('imConnector', { registerPlatform(platform) { Adapter = platform.adapter; return () => {} } })
+  await ctx.plugin(telegram)
   t.mock.method(TelegramBot.prototype, 'createClient', () => ({
     onNewMessage: emitter(), onMessageGroup: emitter(), onConnectionState: emitter(),
     onCallbackQuery: emitter(), onError: emitter(),

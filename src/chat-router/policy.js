@@ -12,7 +12,7 @@ export function createPolicies(ctx, config) {
     const scope = (config.policies ?? []).filter(p => p.platform === platform && (!p.bot || p.bot === bot))
     const spec = scope.find(p => p.bot === bot && p.source === source.id) ?? scope.find(p => !p.bot && p.source === source.id)
     if (!spec && scope.length) return null
-    const transport = transportFor(bot)
+    const transport = transportFor(ctx, bot)
     const service = spec?.service ?? config.defaults?.find(p => p.platform === platform && source.id.startsWith(p.sourcePrefix))?.service
     if (!service) return
     if (source.dispatch !== undefined || (source.bot !== '*' && source.bot !== bot)) return null

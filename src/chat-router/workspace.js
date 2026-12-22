@@ -4,12 +4,13 @@ function home(record) {
   return record.bindings.find(binding => binding.home)?.chat
 }
 
-function initialTitle(im, record) {
+function initialTitle(ctx, record) {
+  const { im } = ctx
   const key = home(record)
   if (!key) return
   const chat = im.chat(key)
   const platform = key.split(':', 1)[0]
-  const { label } = transportFor(key)
+  const label = transportFor(ctx, key).label ?? platform
   const inbound = im.history.before(key, Number.MAX_SAFE_INTEGER, 1, m => !m.sender.self)[0]
   const ref = chat?.ref ?? inbound?.chat.ref
   const direct = ref?.type !== 'group'
@@ -35,7 +36,7 @@ export function installWorkspace(ctx, owner) {
       if (disposed) return
       await workspace.attachSession(record.sessionId)
       if (disposed || !session || sessionTitle.get(session)) return
-      const title = initialTitle(im, record)
+      const title = initialTitle(scope, record)
       if (title) sessionTitle.rename(session, title)
     }
     scope.on('agent/created', ({ agent }) => attach(im.sessions.get(agent.session.id), agent.session).catch(warn))

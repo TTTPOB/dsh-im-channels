@@ -5,7 +5,7 @@ import pLimit from 'p-limit'
 import { capture } from './capture.js'
 import { countMedia } from './timing.js'
 import { compositionFor, ensureRoute } from './routes.js'
-import { admitMessage, createPolicies, deliverBatch } from './policy.js'
+import { createPolicies, deliverBatch } from './policy.js'
 
 const sameLane = (a, b) => a.chat.source === b.chat.source && a.sender.id === b.sender.id
 
@@ -13,7 +13,7 @@ const item = z.object({
   message: z.looseObject({ key: z.string(), seq: z.number(), text: z.string(), time: z.number(),
     chat: z.looseObject({ key: z.string(), source: z.string() }), sender: z.looseObject({ id: z.string() }) }),
   input: z.record(z.string(), z.unknown()).optional(), manifest: z.string().optional(),
-  status: z.enum(['pending', 'captured', 'disabled', 'failed', 'denied']), attempts: z.number(), retryAt: z.number(),
+  status: z.enum(['pending', 'captured', 'disabled', 'failed']), attempts: z.number(), retryAt: z.number(),
 })
 const schema = defineDomain({ name: 'im_channel_async', version: 1, tables: {
   queues: domainTable(z.object({ seq: z.number(), batches: z.array(z.object({ deadline: z.number(), items: z.array(item), approvedKeys: z.array(z.string()).optional() })) })),
@@ -85,7 +85,6 @@ export async function createAsyncQueue(ctx, config, routes, attachments, runCapt
     const binding = bindingFor(m)
     if (!binding) return
     const active = () => !signal.aborted && binding.active() && binding.caps.async === true
-    if (!await admitMessage(binding, m, 'flush')) return patch(key, m.key, { status: 'denied' })
     if (!active()) return
     let input = entry.input
     if (!input) {
@@ -104,11 +103,7 @@ export async function createAsyncQueue(ctx, config, routes, attachments, runCapt
     const manifest = await limit(async () => {
       signal.throwIfAborted()
       if (!active()) return
-      if (!await admitMessage(binding, m, 'flush')) {
-        await patch(key, m.key, { status: 'denied' })
-        return
-      }
-      if (active()) return runCapture(route.capture, input, { signal, cwd: config.cwd, timeoutMs: route.captureTimeoutMs })
+      return runCapture(route.capture, input, { signal, cwd: config.cwd, timeoutMs: route.captureTimeoutMs })
     })
     if (manifest && !signal.aborted) await patch(key, m.key, { manifest, status: 'captured' })
   }
@@ -144,7 +139,7 @@ export async function createAsyncQueue(ctx, config, routes, attachments, runCapt
         if (!prior && !active()) return false
         let divided = false
         const done = await deliverBatch({ binding, record, id, prior, active, approvedKeys: batch.approvedKeys,
-          messages: batch.items.filter(i => i.status !== 'denied').map(i => i.message),
+          messages: batch.items.map(i => i.message),
           remember: approvedKeys => update(key, row => {
             const current = row.batches.find(b => b.items[0].message.key === id)
             return Object.assign(current, { approvedKeys })

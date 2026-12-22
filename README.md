@@ -77,6 +77,28 @@
 
 微信的 `storageDir` 含游标、回复令牌和媒体引用。逐消息记录会随使用增长，按账号管理磁盘和备份。移除机器人后，先确认不再需要引用旧附件，再清理对应状态。
 
+## 为平台注册可选能力
+
+`chat-router` 不导入平台实现。平台插件在自己的 Cordis 作用域中调用 `registerTransport`，无需修改路由或额外挂载注册插件。下面的插件只提供平台显示名：
+
+```js
+import { registerTransport } from 'dsh-im-channels/transports'
+
+export function apply(ctx) {
+  registerTransport(ctx, 'example', { label: 'Example Chat' })
+}
+```
+
+第二个参数是平台名，不是完整机器人 ID。每个平台在同一作用域只注册一次。路由和平台可按任意顺序加载；任一方卸载时双方共用的监听器会被清理。回调必须通过传入的 `scope.on` 或 `scope.effect` 注册，不能挂在全局对象上。
+
+所有字段均可省略。没有平台能力时，路由仍按策略处理 IM 消息，以平台名作为标题前缀，使用数字菜单，不提供私聊通知。
+
+- `label`：新会话标题中的平台显示名。
+- `sendMenu(event, view)` 和 `installCallbacks(scope, onClick)`：须成对提供。前者发送含 `text` 和 `buttons` 的菜单；后者监听平台交互，调用 `onClick({ bot, chatId, senderId, id, edit })`，其中 `id` 是按钮 ID，`edit(view)` 更新原菜单。平台卸载时移除回调监听。
+- `installCommands(scope, config, permissionsFor)`：同步平台命令菜单。`config` 只包含菜单语言 `commandLanguages`。按 `permissionsFor(botId, source)` 返回的 `commands`、`modelCommands` 和 `collect` 显示命令；没有返回值时不发布。按钮和菜单不代替实际命令授权。
+- `inbox(source, chat)` 与 `inboxKey(chatKey)`：确认专用只读来源并生成对应的来源 ID。普通只读聊天不会自动获得匿名收件权限。
+- `privateId(id)` 与 `privateSource(source, id)`：分别校验私聊 ID 与目标来源对该私聊的写入授权。路由在查询和执行通知工具时都会重新检查这两项及双方的策略授权。
+
 ## 按机器人和来源选择策略
 
 平台适配器负责收发、附件、按钮或数字菜单。准入、命令和投递内容由 Cordis 策略服务决定。[配置示例](examples/cordis.patch.yml) 的 `defaults` 按 `platform` 和 `sourcePrefix` 顺序匹配动态来源，首个命中项生效。没有配置就没有隐式绑定。示例中 Telegram 和微信的 Connector 来源、Telegram 只读频道使用 `imConnectorPolicy`，它要求发送者名单（Telegram 还要求聊天名单），只读频道按专用来源校验。其他平台也能绑定这个服务。
@@ -105,7 +127,7 @@ policies:
 
 1. `admit({ message, source, phase, collecting })`：只有返回 `true` 才放行。`intake` 阶段逐条判断入站消息，是否要求 `message.addressed` 由服务决定。正在手动收集时 `collecting` 为 `true`。需要接收未唤醒消息时，来源也须设置 `store: all`。路由始终检查当前来源的非空 `users` 和 `chats` 名单。
 2. `command(event)`：每条放行消息都先交给它，包括普通文本。返回 `true` 表示已处理；返回 `false` 时再按权限处理内置命令、模型菜单和收集。未授权命令忽略。普通消息按聊天、来源和发送者分别合批，同一聊天的不同成员共享会话。同一异步聊天按发送者和来源各自保序，一个来源离线不会阻止其他来源投递。
-3. `beforeDeliver({ sessionId, id, messageId, content, source })`：在投递前调用。路由先用 `phase: 'flush'` 逐条复核，仅剔除被拒绝的消息，全被拒绝时不投递。异步准备和采集前也会复核。`id` 始终是原批首条消息的 `key`，即使该条已经撤回；`messageId` 为 DSH 收件箱消息 ID。`content` 是复核通过的原始 IM 消息数组。
+3. `beforeDeliver({ sessionId, id, messageId, content, source })`：在投递前调用。路由先用 `phase: 'flush'` 逐条复核，仅剔除被拒绝的消息，全被拒绝时不投递。准备附件、启动采集或从即时队列转入异步队列时不额外调用策略。撤回信号由对应的策略服务提供，路由不为 Telegram 或微信新增撤回检测。`id` 始终是原批首条消息的 `key`，即使该条已经撤回；`messageId` 为 DSH 收件箱消息 ID。`content` 是复核通过的原始 IM 消息数组。
 4. 可选的 `afterDeliver` 仅在成功投递后调用，参数与 `beforeDeliver` 相同。服务应按 `messageId` 幂等处理，入站命令可按 `message.key` 去重。重试时可能又有消息撤回，异步投递也可能按重写后的实际字节数拆批。同一 `messageId` 的 `beforeDeliver` 因此可能收到不同的有效消息数组；应更新待确认内容，不要复用首次结果。以 `afterDeliver` 为投递成功的依据。
 
 `beforeDeliver` 无返回值时使用默认格式；返回 `{ content }` 时提供完整的 DSH `UserMessage` 正文数组，最后一条有效原消息仍作为回复的 `trigger`。自定义正文不会自动附加默认说明、附件路径、采集清单或内联图片。自行处理附件时可设 `attachmentMode: inline` 避免即时聊天预先落盘。该设置对整个路由生效，也会改变其他平台即时聊天的附件处理方式。
@@ -125,7 +147,8 @@ policies:
 | `asyncCommandsAsText` | `true` 时异步聊天将服务未消费的斜杠命令作为正文。 |
 | `notify` | `true` 时允许参与路由明确配置的私聊通知，发送方和目标来源均须授权。 |
 
-`imConnectorPolicy` 开放上述权限和所有内置命令。模型菜单的数字回复须来自原来源，按钮提交时重新校验准入。
+`imConnectorPolicy` 开放上述权限和所有内置命令。模型菜单的数字回复须来自原来源，沿用该条消息的入站准入结果。点击有效按钮时调用一次准入，提交选择时不再询问策略。
+
 ## 按聊天设置异步处理
 
 在 `chat-router` 的 `config` 下添加 `routes`。每个账号和聊天组合只能配置一次。以下示例适用于[已准入的 Telegram 频道](#接收只读频道的新帖)。同一来源和发送者的最后一条新帖到达一小时后处理该批，其他聊天保留即时模式。

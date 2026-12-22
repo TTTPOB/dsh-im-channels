@@ -16,7 +16,7 @@ export function createConnectorPolicy(ctx) {
     },
     async admit({ message, source, phase, collecting }) {
       const { chat } = message
-      const transport = transportFor(chat.bot)
+      const transport = transportFor(ctx, chat.bot)
       if (transport.inbox?.(source, chat)) return true
       const reserved = transport.inboxKey?.(chat.key)
       if (reserved && ctx.im.sources.get(reserved)?.id === reserved) return false

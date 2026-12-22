@@ -42,7 +42,7 @@ export function routesOf(config) {
     if (route.mode === 'async' && route.debounceMs === undefined) throw Error('Async IM routes require debounceMs')
     if (route.mode !== 'async' && (route.capture !== undefined || route.debounceMs !== undefined)) throw Error('Capture and debounceMs require async delivery')
     if (route.capture !== undefined && !isAbsolute(route.capture)) throw Error('Capture requires an absolute executable path')
-    if (route.notifyChatId !== undefined && (!transportFor(route.bot).privateId?.(route.notifyChatId)
+    if (route.notifyChatId !== undefined && (!route.notifyChatId.trim()
         || route.notifyChatId === route.chat)) throw Error('Notifications require a distinct supported private chat')
     map.set(key, route)
   }
@@ -62,7 +62,8 @@ export async function ensureRoute(im, key, composition, chat, writable) {
   return im.sessions.ensure({ key, owner: 'chat-router', composition, bindings: [{ chat, home: true, writable }] })
 }
 
-function destination(im, routes, agent, resolve) {
+function destination(scope, routes, agent, resolve) {
+  const { im } = scope
   if (!agent?.session || im.config.tools.readOnly) return
   const record = im.sessions.get(agent.session.id)
   if (record?.owner !== 'chat-router') return
@@ -70,7 +71,8 @@ function destination(im, routes, agent, resolve) {
   const route = routes.get(home)
   if (!route?.notifyChatId || (route.agentPreset && record.composition.agentPreset !== route.agentPreset)) return
   if (route.mode === 'async' && record.key !== `async:${home}`) return
-  const transport = transportFor(route.bot)
+  const transport = transportFor(scope, route.bot)
+  if (!transport.privateId?.(route.notifyChatId)) return
   if (route.mode === 'immediate' && record.key !== `conversation:${home}` && record.key !== transport.inboxKey?.(home)) return
   const id = route.notifyChatId
   if (routes.get(`${route.bot}|${id}`)?.writable === false) return
@@ -100,19 +102,19 @@ export function installNotifications(ctx, routes, config = {}) {
       output: { schema: { type: 'object', additionalProperties: false, properties: { status: { type: 'string', required: true } } },
         render: (_, value) => [{ type: 'text', text: JSON.stringify(value) }] },
       async execute({ text }, { agent, signal, callId }) {
-        const target = destination(im, routes, agent, resolve)
+        const target = destination(scope, routes, agent, resolve)
         if (!target || !text.trim()) return { status: 'denied' }
         if (!im.chat(target.key)) await im.store.touchChat({ key: target.key, bot: target.source.bot,
           ref: { id: target.id, type: 'direct' }, source: target.source.id })
-        const current = destination(im, routes, agent, resolve)
+        const current = destination(scope, routes, agent, resolve)
         if (current?.key !== target.key || current.source !== target.source) return { status: 'denied' }
         const result = await im.send(target.key, h.text(text), { signal, operationId: `im-notify:${agent.session.id}:${callId}` })
         return { status: result.status }
       },
     })
     scope.tools.include({
-      get: (name, agent) => name === tool.name && destination(im, routes, agent, resolve) ? tool : undefined,
-      getAll: agent => destination(im, routes, agent, resolve) ? [tool] : [],
+      get: (name, agent) => name === tool.name && destination(scope, routes, agent, resolve) ? tool : undefined,
+      getAll: agent => destination(scope, routes, agent, resolve) ? [tool] : [],
     })
   })
 }
